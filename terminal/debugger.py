@@ -1,10 +1,12 @@
-"""An IPython terminal debugger with snapshot-based Codex questions."""
+"""An IPython terminal debugger with snapshot-based agent questions (Codex or Claude)."""
 
 import argparse
 import ast
 import dis
+import importlib.util
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import os
 import linecache
 from pathlib import Path
 import re
@@ -25,6 +27,7 @@ try:
 except ImportError as error:
     raise SystemExit("Use a Python environment with IPython installed (version 8 or newer).") from error
 
+from claude_backend import DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL, ClaudeBackend
 from codex_backend import DEFAULT_MODEL, BackendError, CodexBackend
 from live_inspection import LiveInspector
 from presentation import LocalChanges, TerminalStyle, TerminalText
@@ -45,7 +48,11 @@ def main(argv=None):
     """Run a script once with normal script arguments and import behavior."""
     parser = DebuggerArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true", help="Debug the bundled synthetic example.")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Question model (default: {DEFAULT_MODEL}; low reasoning effort).")
+    parser.add_argument("--backend", choices=BACKENDS, default=os.environ.get("IPD_BOO_BACKEND", "auto"),
+                        help="Agent that answers questions (default: auto, or $IPD_BOO_BACKEND). auto uses Codex when its CLI is "
+                             "installed, otherwise Claude when the Agent SDK is installed.")
+    parser.add_argument("--model", default=None,
+                        help=f"Question model (defaults: {DEFAULT_MODEL} for Codex, {CLAUDE_DEFAULT_MODEL} for Claude; low reasoning effort).")
     parser.add_argument("--check-debugger-skip", action=argparse.BooleanOptionalAction, default=False,
                         help="Honor __debuggerskip__ markers in decorator/helper frames (default: off for faster imports).")
     starting_point = parser.add_mutually_exclusive_group()
@@ -95,10 +102,18 @@ def main(argv=None):
     module = types.ModuleType("__main__")
     namespace = module.__dict__
     namespace.update({"__file__": str(script), "__package__": None, "__cached__": None})
-    _print_intro(options.model, check_debugger_skip=options.check_debugger_skip)
+    codex_command = shlex.split(options.codex_command)
+    backend_name = resolve_backend(options.backend, codex_command)
+    if backend_name == "claude":
+        label, model = "Claude", options.model or CLAUDE_DEFAULT_MODEL
+        backend = ClaudeBackend(model=options.model, timeout=options.timeout)
+    else:
+        label, model = "Codex", options.model or DEFAULT_MODEL
+        backend = CodexBackend(command=codex_command, model=options.model, timeout=options.timeout)
+    _print_intro(model, label, check_debugger_skip=options.check_debugger_skip)
     try:
         with _StartupLoading(script) as loading, WalkthroughPdb(
-            model=options.model, timeout=options.timeout, command=shlex.split(options.codex_command),
+            backend=backend, backend_label=label,
             entry_script=script_context(script, source),
             project_context=briefing, startup_loading=loading, check_debugger_skip=options.check_debugger_skip,
         ) as debugger:
@@ -129,6 +144,18 @@ def main(argv=None):
     return 0
 
 
+BACKENDS = ("auto", "codex", "claude")
+
+
+def resolve_backend(choice, codex_command=("codex",)):
+    """Turn --backend into "codex" or "claude". auto keeps Codex unless only the Claude Agent SDK is installed."""
+    if choice != "auto":
+        return choice
+    codex_installed = bool(codex_command) and shutil.which(codex_command[0]) is not None
+    claude_installed = importlib.util.find_spec("claude_agent_sdk") is not None
+    return "claude" if claude_installed and not codex_installed else "codex"
+
+
 def _executable_lines(code):
     """Include nested functions, but exclude the artificial module-entry line."""
     lines = {line for _, line in dis.findlinestarts(code) if line > 0}
@@ -141,9 +168,10 @@ def _executable_lines(code):
 class WalkthroughPdb(TerminalPdb):
     """Keep ordinary ipdb interaction local; add explicit question commands."""
 
-    def __init__(self, *, backend=None, model=None, timeout=120, command=None, entry_script=None, project_context=None,
-                 startup_loading=None, check_debugger_skip=False, **kwargs):
+    def __init__(self, *, backend=None, backend_label="Codex", model=None, timeout=120, command=None, entry_script=None,
+                 project_context=None, startup_loading=None, check_debugger_skip=False, **kwargs):
         self._startup_loading = startup_loading
+        self._backend_label = backend_label
         self._codex_backend = backend if backend is not None else CodexBackend(command=command, model=model, timeout=timeout)
         self.entry_script = entry_script
         if isinstance(project_context, str):
@@ -208,7 +236,7 @@ class WalkthroughPdb(TerminalPdb):
             self.error("Usage: ask QUESTION. Use context to preview what will be sent.")
             return
         context = snapshot(self.curframe, self.phase, entry_script=self.entry_script, project_context=self.project_context)
-        self.message(self._styled("Asking Codex (Ctrl-C cancels)...", "agent"))
+        self.message(self._styled(f"Asking {self._backend_label} (Ctrl-C cancels)...", "agent"))
         answer_text = TerminalText()
         try:
             for chunk in self._codex_backend.ask(question, context, inspector=LiveInspector(self.curframe)):
@@ -244,7 +272,7 @@ class WalkthroughPdb(TerminalPdb):
             self.message("No project context loaded. Launch with --project-context PATH.")
             return
 
-        # Display only the captured briefing, without reading files or contacting Codex.
+        # Display only the captured briefing, without reading files or contacting the agent.
         briefing = self.project_context
         self.message(self._styled("Project context: " + _terminal_text(briefing["file"]), "filename"))
         self.message(self._styled(_terminal_text(briefing["text"]), "agent"))
@@ -536,7 +564,7 @@ class DebuggerArgumentParser(argparse.ArgumentParser):
         self.exit(2, TerminalStyle(sys.stderr).paint(text, "error"))
 
 
-def _print_intro(model, *, check_debugger_skip=False):
+def _print_intro(model, label="Codex", *, check_debugger_skip=False):
     # Frame the identity so a new session stands out from terminal history.
     style = TerminalStyle(sys.stdout)
     lines = ["", style.paint("/" * 64, "agent"), ""]
@@ -577,7 +605,7 @@ def _print_intro(model, *, check_debugger_skip=False):
             if check_debugger_skip else
             "Debugger skip checks: off (default); --check-debugger-skip enables them.", "history",
         ),
-        style.paint(f"Questions: {model} | low reasoning effort | existing Codex account", "history"), "",
+        style.paint(f"Questions: {model} | low reasoning effort | existing {label} login", "history"), "",
     ])
     _reveal_intro("\n".join(lines) + "\n", animate=style.enabled and sys.stdin.isatty())
 

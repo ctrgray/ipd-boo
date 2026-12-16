@@ -2,8 +2,9 @@
 
 A local IPython debugger with an explicit `ask` command. All its source, tests,
 and examples are contained in this skill folder. It uses the IPython debugger
-engine behind ipdb, the installed `codex` executable, and your existing Codex
-login. It does not install ChatDBG, copy credentials, or require an API key.
+engine behind ipdb and either the installed `codex` executable (your existing
+Codex login) or the Claude Agent SDK (your existing Claude login). It does not
+install ChatDBG, copy credentials, or require an API key.
 
 ## Launch
 
@@ -276,10 +277,28 @@ inspection when you need more detail.
 
 Ordinary debugger operations are local and need no model. The first `ask` starts
 one Codex app-server; later questions reuse its process and ephemeral conversation.
-Questions default to **`gpt-6-luna` with low reasoning effort**, streamed output,
-and short, conversational answers. This default is independent of your general
-Codex model setting. Use `--model MODEL` before the script path to override it;
-programmatic callers can use `WalkthroughPdb(model="MODEL")`.
+Questions default to a fast model at low effort, streamed output, and short,
+conversational answers: **`gpt-6-luna`** on Codex or **`claude-haiku-5-5`** on
+Claude. These defaults are independent of your general model settings. Use
+`--model MODEL` before the script path to override one; programmatic callers can
+use `WalkthroughPdb(backend=...)`.
+
+### Choosing the agent (`--backend`)
+
+`--backend codex|claude|auto` picks who answers `ask`. A launcher made by
+`scripts/walkthroughs.py prepare` bakes in the agent that prepared it (Claude
+Code gives `claude`, Codex gives `codex`); pass `--backend` to `run.sh` to
+override for one session. `IPD_BOO_BACKEND` sets a default for any launch. With
+`auto` (the default for the bundled tutorial), Codex is used when its CLI is
+installed, otherwise Claude when the Agent SDK is installed.
+
+The Claude backend is optional: `pip install claude-agent-sdk` in the Python
+environment you launch from. The package bundles the Claude Code runtime and uses
+your existing Claude login (or `ANTHROPIC_API_KEY`). It runs the same two bounded,
+read-only inspection tools in-process, with every built-in Claude Code tool off
+(`tools=[]`, a deny list, `dontAsk` permissions, no settings files, an empty
+working directory), and blocks any other tool request. Each `ask` still sends
+only the snapshot, your question, and the briefing.
 Answers stream into the terminal. Ctrl-C cancels the question and closes that
 backend; the target stays paused. The next question reconnects lazily. A backend
 failure does not prevent ordinary stepping or object inspection.
@@ -381,6 +400,6 @@ Run with the same interpreter used for debugging:
 python -B -m unittest discover -s /path/to/ipd-boo/terminal/tests -v
 ```
 
-Tests use synthetic values and a simulated app-server. A real question requires
-an existing Codex login and consumes normal account usage. The protocol is
+Tests use synthetic values, a simulated app-server and a simulated Agent SDK. A real
+question requires an existing Codex or Claude login and consumes normal account usage. The protocol is
 documented in the [Codex app-server guide](https://developers.openai.com/codex/app-server).

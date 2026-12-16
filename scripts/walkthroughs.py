@@ -1,6 +1,7 @@
 """Keep walkthrough working files inside this skill, retaining only the newest three."""
 
 import argparse
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -27,6 +28,11 @@ def main(argv=None):
     prepare.add_argument(
         "--script-arg", action="append", default=[], help="Argument for the target; repeat as needed, using --script-arg=--flag for flags."
     )
+    prepare.add_argument(
+        "--backend", choices=("auto", "codex", "claude", "detect"), default="detect",
+        help="Agent that answers ask. detect (default) uses the agent running this command, found from its environment; "
+             "pass your own name explicitly when you know it. auto leaves the choice to the debugger.",
+    )
     prepare.add_argument("--debugger-args", nargs=argparse.REMAINDER, default=[])
     commands.add_parser("prune", help="Delete older local walkthroughs, keeping the three most recent.")
     options = parser.parse_args(argv)
@@ -44,6 +50,7 @@ def main(argv=None):
                     existing=options.existing,
                     break_at=options.break_at,
                     script_args=options.script_arg,
+                    backend=detect_caller() if options.backend == "detect" else options.backend,
                 )
             )
         else:
@@ -51,6 +58,20 @@ def main(argv=None):
                 print(f"Deleted {folder}")
     except (OSError, ValueError) as error:
         parser.error(str(error))
+
+
+def detect_caller(environ=None):
+    """Name the coding agent running this command ("claude" or "codex"), or "auto" when it cannot be told.
+
+    Claude Code sets CLAUDECODE=1 in its shell tool. Codex's markers are looked up by name and are less certain,
+    so agents should pass --backend explicitly when they know which they are.
+    """
+    environ = os.environ if environ is None else environ
+    if environ.get("CLAUDECODE") == "1":
+        return "claude"
+    if any(name in environ for name in ("CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "CODEX_SESSION_ID")):
+        return "codex"
+    return "auto"
 
 
 def new_walkthrough(name="walkthrough"):
@@ -64,7 +85,8 @@ def new_walkthrough(name="walkthrough"):
 
 
 def write_launcher(
-    driver, project_dir, python="python", debugger_args=(), *, output_dir=None, existing=False, break_at=None, script_args=()
+    driver, project_dir, python="python", debugger_args=(), *, output_dir=None, existing=False, break_at=None, script_args=(),
+    backend="auto",
 ):
     """Write a local launcher without copying or executing an existing target."""
     driver = Path(driver).resolve()
@@ -91,6 +113,10 @@ def write_launcher(
     # Resolve tool and generated artifacts relative to the launcher so the skill can move.
     command = [shlex.quote(str(python)), "-B", '"$WALKTHROUGH_DIR"/../../terminal/debugger.py']
     command.extend(shlex.quote(str(arg)) for arg in debugger_args)
+    if backend not in ("auto", "codex", "claude"):
+        raise ValueError("Backend must be auto, codex or claude.")
+    if backend != "auto":
+        command.extend(["--backend", backend])
     if not existing:
         command.extend(["--start-at", "DEBUG_START"])
     elif break_at is not None:
