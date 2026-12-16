@@ -1,0 +1,357 @@
+"""Read paused objects and check partitions without evaluating model-written code."""
+
+import ast
+import inspect
+import itertools
+import json
+import math
+import re
+import sys
+
+from walkthrough_context import _type_name, summarize
+
+
+MAX_ITEMS = 200000
+PRIVATE = re.compile(r"password|secret|token|credential|api.?key|authorization", re.I)
+FRAME = {"type": "integer", "minimum": 0, "maximum": 7, "description": "0 is the selected frame, 1 its caller, and so on."}
+TOOLS = [
+    {
+        "type": "function",
+        "name": "debugger_inspect",
+        "description": "Read live paused objects. Empty path lists local names. Paths allow stored fields and literal indexing, e.g. self.controls or splits[0][1], with no function calls. Pages contain actual values, not just previews. Use debugger_partition to verify MECE across entire arrays.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string", "description": "Object path, or empty to list locals."},
+                "frame": FRAME,
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "name": "debugger_partition",
+        "description": "Check ALL elements of 1D arrays/lists/sets for mutual exclusivity and collective exhaustiveness (MECE), up to 200000 elements total. Supply universe as a path to all expected IDs, OR universe_size=N for index IDs 0..N-1. Without a universe, exhaustiveness is unknown. Boolean masks are interpreted as selected positions and imply a universe of their length. Reports overlap, missing IDs, extras, and within-part duplicates. Never infer MECE from samples.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "parts": {"type": "array", "minItems": 2, "maxItems": 32, "items": {"type": "string"}},
+                "universe": {"type": "string"},
+                "universe_size": {"type": "integer", "minimum": 0, "maximum": MAX_ITEMS},
+                "frame": FRAME,
+            },
+            "required": ["parts"],
+        },
+    },
+]
+
+
+class LiveInspector:
+    """Resolve each request in the same paused frame, without advancing execution."""
+
+    def __init__(self, frame):
+        self.frame = frame
+
+    def __call__(self, tool, arguments):
+        try:
+            if type(arguments) is not dict:
+                raise InspectionError("Arguments must be an object.")
+            frame = self.frame
+            for _ in range(_integer(arguments.get("frame", 0), 0, 7)):
+                frame = frame.f_back
+                if frame is None:
+                    raise InspectionError("Caller frame is unavailable.")
+            if tool == "debugger_inspect":
+                if set(arguments) - {"path", "frame", "offset", "limit"}:
+                    raise InspectionError("Unknown inspection argument.")
+                return _inspect(frame, arguments)
+            if tool == "debugger_partition":
+                if set(arguments) - {"parts", "universe", "universe_size", "frame"}:
+                    raise InspectionError("Unknown partition argument.")
+                return _partition(frame, arguments)
+            raise InspectionError("Unknown inspection tool.")
+        except InspectionError as error:
+            return {"error": str(error)}
+        except (KeyError, IndexError, AttributeError):
+            return {"error": "That name, field, or index is unavailable at this stop."}
+        except Exception as error:
+            return {"error": "Inspection unavailable (" + type(error).__name__ + ")."}
+
+
+class InspectionError(ValueError):
+    """The requested read is unsupported or outside the bounded inspection scope."""
+
+
+def _inspect(frame, arguments):
+    path = arguments.get("path", "")
+    offset = _integer(arguments.get("offset", 0), 0, MAX_ITEMS)
+    limit = _integer(arguments.get("limit", 40), 1, 200)
+    if path == "":
+        names = [(name, value) for name, value in frame.f_locals.items() if not _hidden(name)]
+        return {"locals": [{"name": name, "type": _type_name(type(value))} for name, value in names[:128]], "omitted": max(0, len(names) - 128)}
+    value = _resolve(frame, path)
+    result = {"path": path, "type": _type_name(type(value)), "summary": summarize(value)[:900]}
+    numpy = sys.modules.get("numpy")
+    pandas = sys.modules.get("pandas")
+    if pandas is not None and type(value) in (pandas.DataFrame, pandas.Series):
+        result["summary"] = f"{type(value).__name__}(shape={value.shape})"
+        return _pandas_page(value, result, offset, limit)
+    if numpy is not None and type(value) is numpy.ndarray:
+        result.update(shape=list(value.shape), dtype=str(value.dtype), size=value.size, order="C")
+        if value.dtype.itemsize > 4096:
+            result["note"] = "Array elements are too large to page. Metadata only."
+            return result
+        items = [(index, value.flat[index]) for index in range(offset, min(value.size, offset + limit))]
+        total = value.size
+        if value.size <= MAX_ITEMS and value.dtype.kind in "biuf" and value.size:
+            finite = value[numpy.isfinite(value)]
+            result["statistics"] = {
+                "finite_count": finite.size, "nonfinite_count": value.size - finite.size,
+                "finite_min": _preview(finite.min()) if finite.size else None,
+                "finite_max": _preview(finite.max()) if finite.size else None,
+                "finite_mean": _preview(finite.mean()) if finite.size else None,
+            }
+    elif type(value) in (list, tuple, dict, set, frozenset):
+        total = len(value)
+        iterator = value.items() if type(value) is dict else enumerate(value)
+        items = list(itertools.islice(iterator, offset, offset + limit))
+    else:
+        result["value"] = _preview(value)
+        return result
+
+    result.update(size=total, offset=offset, items=[])
+    for key, item in items:
+        result["items"].append({"key": _preview(key), "value": "<redacted>" if _hidden(key) else _preview(item)})
+    result["omitted_values"] = any(_hidden(key) for key, _ in items)
+    return _bounded_page(result)
+
+
+def _pandas_page(value, result, offset, limit):
+    pandas, numpy = sys.modules["pandas"], sys.modules["numpy"]
+    dataframe = type(value) is pandas.DataFrame
+    columns = [value.iloc[:, position] for position in range(min(value.shape[1], 12))] if dataframe else [value]
+    # Avoid extension-array conversion hooks; ordinary object cells are summarized individually.
+    arrays = []
+    for column in columns:
+        if isinstance(column.dtype, numpy.dtype):
+            arrays.append(column.to_numpy(copy=False))
+        else:
+            # Pandas 3 infers its native string array for ordinary text columns.
+            extension = column.array
+            arrays.append(extension if type(extension) is pandas.arrays.StringArray else None)
+    stop = min(len(value), offset + min(limit, 20) if dataframe else offset + limit)
+    result.update(size=len(value), offset=offset, shape=list(value.shape), items=[])
+    if dataframe:
+        result["columns"] = [_preview(name) for name in value.columns[:12]]
+        result["omitted_columns"] = max(0, value.shape[1] - 12)
+    result["omitted_values"] = any(array is None for array in arrays) or (dataframe and any(_hidden(name) for name in value.columns[:12]))
+    for row in range(offset, stop):
+        cells = ["<extension values omitted>" if array is None else _preview(array[row]) for array in arrays]
+        if dataframe:
+            cells = ["<redacted>" if _hidden(name) else cell for name, cell in zip(value.columns[:12], cells)]
+        result["items"].append({"row_position": row, "values": cells if dataframe else cells[0]})
+    result["note"] = "Rows are identified by position. Extension values and excess columns are omitted."
+    return _bounded_page(result)
+
+
+def _bounded_page(result):
+    # Keep output bounded independently of model-selected paging and string lengths.
+    while result["items"] and len(json.dumps(result, ensure_ascii=True)) > 10000:
+        result["items"].pop()
+    result["returned"] = len(result["items"])
+    offset, total = result["offset"], result["size"]
+    result["complete"] = offset == 0 and result["returned"] == total and not result.get("omitted_columns") and not result.get("omitted_values") and not _has_omissions(result["items"])
+    result["next_offset"] = offset + result["returned"] if offset + result["returned"] < total else None
+    return result
+
+
+def _has_omissions(value):
+    if type(value) is dict:
+        return value.get("complete") is False or any(_has_omissions(item) for item in value.values())
+    if type(value) is list:
+        return any(_has_omissions(item) for item in value)
+    return False
+
+
+def _partition(frame, arguments):
+    paths = arguments.get("parts")
+    if type(paths) is not list or not 2 <= len(paths) <= 32:
+        raise InspectionError("Provide between 2 and 32 part paths.")
+    if len(set(paths)) != len(paths):
+        raise InspectionError("Part paths must be distinct.")
+    if "universe" in arguments and "universe_size" in arguments:
+        raise InspectionError("Choose universe OR universe_size.")
+
+    # Read complete supported collections; never answer a partition question from samples.
+    parts, counts, duplicates, mask_lengths = [], [], [], []
+    examined = 0
+    for path in paths:
+        values, mask_length, count = _members(_resolve(frame, path))
+        examined += count
+        if examined > MAX_ITEMS:
+            raise InspectionError("Partition exceeds the 200000-element inspection limit; no full check was completed.")
+        members = set(values)
+        parts.append(members)
+        counts.append(len(values))
+        duplicates.append(len(values) - len(members))
+        mask_lengths.append(mask_length)
+
+    universe = None
+    if "universe_size" in arguments:
+        size = _integer(arguments["universe_size"], 0, MAX_ITEMS)
+        universe = set(range(size))
+        examined += size
+    elif "universe" in arguments:
+        values, mask_length, count = _members(_resolve(frame, arguments["universe"]))
+        if mask_length is not None:
+            raise InspectionError("An explicit universe must contain IDs, not a boolean mask; use universe_size for positions.")
+        universe = set(values)
+        examined += count
+    if any(length is not None for length in mask_lengths):
+        if any(length != mask_lengths[0] for length in mask_lengths):
+            raise InspectionError("Boolean masks must all have equal lengths; do not mix masks and ID arrays.")
+        if universe is None:
+            universe = set(range(mask_lengths[0]))
+            examined += mask_lengths[0]
+    if examined > MAX_ITEMS:
+        raise InspectionError("Parts and universe exceed the 200000-element inspection limit; no full check was completed.")
+
+    # Count membership across parts; duplicates within a part are reported separately.
+    seen, overlap = set(), set()
+    for part in parts:
+        overlap.update(seen & part)
+        seen.update(part)
+    missing = universe - seen if universe is not None else None
+    extra = seen - universe if universe is not None else None
+    exclusive = not overlap
+    result = {
+        "checked_all_elements": True, "parts": paths, "part_sizes": counts,
+        "duplicates_within_parts": duplicates, "union_size": len(seen),
+        "mutually_exclusive": exclusive, "overlap": _membership_report(overlap),
+        "universe_size": len(universe) if universe is not None else None,
+        "collectively_exhaustive": not missing if missing is not None else None,
+        "within_universe": not extra if extra is not None else None,
+        "missing": _membership_report(missing), "extra": _membership_report(extra),
+        "mece": exclusive and not missing and not extra if universe is not None else None,
+    }
+    result["exactly_once"] = result["mece"] and not any(duplicates) if universe is not None else None
+    if universe is None:
+        result["note"] = "Exhaustiveness is unknown. Specify the intended universe or universe_size; do not infer it from observed IDs."
+    return result
+
+
+def _resolve(frame, path):
+    if type(path) is not str or not path or len(path) > 500:
+        raise InspectionError("Use an object path of at most 500 characters.")
+    try:
+        tree = ast.parse(path, mode="eval")
+    except SyntaxError as error:
+        raise InspectionError("Use a name with stored fields or literal indexes; Python evaluation is disabled.") from error
+    if sum(1 for _ in ast.walk(tree)) > 50:
+        raise InspectionError("Object path is too complex.")
+    return _resolve_node(frame, tree.body)
+
+
+def _resolve_node(frame, node):
+    if isinstance(node, ast.Name):
+        _check_name(node.id)
+        return frame.f_locals[node.id] if node.id in frame.f_locals else frame.f_globals[node.id]
+    if isinstance(node, ast.Attribute):
+        _check_name(node.attr)
+        value = _resolve_node(frame, node.value)
+        attribute = inspect.getattr_static(value, node.attr)
+        if inspect.getattr_static(type(attribute), "__get__", None) is not None:
+            raise InspectionError("Properties and descriptors are not evaluated. Inspect stored fields or array contents instead.")
+        return attribute
+    if isinstance(node, ast.Subscript):
+        value = _resolve_node(frame, node.value)
+        key = _index(node.slice)
+        numpy = sys.modules.get("numpy")
+        if type(value) is dict:
+            if any(type(item) not in (str, int, float, bool, type(None)) for item in value):
+                raise InspectionError("Dictionary lookup with custom keys is unsupported.")
+            return value[key]
+        if type(value) in (list, tuple) or (numpy is not None and type(value) is numpy.ndarray):
+            return value[key]
+        raise InspectionError("Indexing is supported for built-in containers and NumPy arrays only.")
+    raise InspectionError("Only names, stored attributes, and literal indexing are allowed. Calls, assignments, and operators are disabled.")
+
+
+def _index(node):
+    if isinstance(node, ast.Constant) and type(node.value) in (str, int):
+        if type(node.value) is str:
+            _check_name(node.value)
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant) and type(node.operand.value) is int:
+        return -node.operand.value
+    if isinstance(node, ast.Slice):
+        return slice(*(_index(part) if part is not None else None for part in (node.lower, node.upper, node.step)))
+    if isinstance(node, ast.Tuple):
+        return tuple(_index(part) for part in node.elts)
+    raise InspectionError("Indexes must be literal strings, integers, or slices.")
+
+
+def _members(value):
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and type(value) is numpy.ndarray:
+        if value.ndim != 1 or value.dtype.kind not in "biufU" or value.dtype.itemsize > 1024:
+            raise InspectionError("Use one-dimensional numeric/string arrays or boolean masks; object arrays are unsupported.")
+        count = value.size
+        if count > MAX_ITEMS:
+            raise InspectionError("Array exceeds the 200000-element inspection limit.")
+        values = value.tolist()
+    elif type(value) in (list, tuple, set, frozenset):
+        count = len(value)
+        if count > MAX_ITEMS:
+            raise InspectionError("Collection exceeds the 200000-element inspection limit.")
+        values = list(value)
+    else:
+        raise InspectionError("Parts must be arrays, lists, tuples, or sets.")
+    # A sequence of booleans denotes positions, not the two IDs True and False.
+    if values and all(type(item) is bool for item in values):
+        if type(value) in (set, frozenset):
+            raise InspectionError("Boolean masks require an ordered sequence.")
+        return [index for index, selected in enumerate(values) if selected], count, count
+    if numpy is not None and type(value) is numpy.ndarray and value.dtype.kind == "b":
+        return [], count, count
+    for item in values:
+        if type(item) not in (str, int, float):
+            raise InspectionError("Membership IDs must be built-in strings, integers, or finite floats.")
+        if (type(item) is float and not math.isfinite(item)) or (type(item) is str and len(item) > 256) or (type(item) is int and item.bit_length() > 256):
+            raise InspectionError("Membership IDs must be finite and reasonably sized; no full check was completed.")
+    return values, None, count
+
+
+def _preview(value):
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and type(value) in (numpy.bool_, numpy.int8, numpy.int16, numpy.int32, numpy.int64, numpy.uint8, numpy.uint16, numpy.uint32, numpy.uint64, numpy.float16, numpy.float32, numpy.float64, numpy.str_):
+        value = value.item()
+    if value is None or type(value) is bool:
+        return value
+    if type(value) is int and value.bit_length() < 256:
+        return value
+    if type(value) is float and math.isfinite(value):
+        return value
+    if type(value) is str and len(value) <= 256:
+        return value
+    return {"type": _type_name(type(value)), "summary": summarize(value)[:500], "complete": False}
+
+
+def _membership_report(values):
+    return None if values is None else {"count": len(values), "sample": list(itertools.islice(values, 8))}
+
+
+def _check_name(name):
+    if _hidden(name):
+        raise InspectionError("Private internals and credential-like names are not shared.")
+
+
+def _hidden(name):
+    return type(name) is str and (name.startswith("__") or PRIVATE.search(name) is not None)
+
+
+def _integer(value, minimum, maximum):
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise InspectionError(f"Expected an integer between {minimum} and {maximum}.")
+    return value

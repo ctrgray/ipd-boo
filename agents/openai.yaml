@@ -1,0 +1,4 @@
+interface:
+  display_name: "ipd-boo"
+  short_description: "Debug existing Python files or prepare synthetic walkthroughs"
+  default_prompt: "Use $ipd-boo to prepare a walkthrough: run an existing Python file from entry or a chosen breakpoint, or create a synthetic scratch demo for my scenario. Give me links to the target, project briefing, and run.sh, plus a one-line launch command."
