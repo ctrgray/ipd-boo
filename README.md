@@ -76,7 +76,7 @@ Checked in December 2026 by reading each project's README, `pyproject.toml` and,
 
 | Project | Needs its own API key | Uses your Claude/Codex login | Agent can run arbitrary code | Footprint | License · stars |
 |---|---|---|---|---|---|
-| **ipd-boo** | **No** | **Yes** (Codex app-server or Claude Agent SDK) | **No**: allow-listed reads only | 7 Python files, about 2,100 lines; IPython, plus `claude-agent-sdk` for Claude | No license file yet · private repo |
+| **ipd-boo** | **No** | **Yes** (Codex app-server or Claude Agent SDK) | **No**: allow-listed reads only | 7 Python files, about 2,100 lines; IPython, plus `claude-agent-sdk` for Claude | MIT |
 | [ChatDBG](https://github.com/plasma-umass/ChatDBG) | **Yes**: `OPENAI_API_KEY` (via litellm; default `gpt-4o`) | No: none documented | **Partly**: `debug` sends pdb commands and `info` runs `eval` on model text; v0.7.0 notes say "safe by default", with `--unsafe` to lift it (sandbox not read) | 12 runtime dependencies including a pinned `litellm`; Python 3.11+; pdb, lldb and gdb | Apache-2.0 · 1.1k |
 | [llm-debug](https://github.com/arthursw/llm-debug) | **Yes** by default (OpenAI, Anthropic, others); local Ollama needs none | No: none documented | **Yes**: runs model code blocks with `exec` after a y/n prompt | 1 module, about 480 lines; one dependency (`openai`) | MIT · 2 |
 | [mcp-pdb](https://github.com/samefarrar/mcp-pdb) | No (the MCP client supplies the model) | Yes, through your agent | **Yes**: `send_pdb_command`, `examine_variable`; no allow-list. The README says "trusted environments only" | 3 files, about 1,400 lines; `mcp`, `remote-pdb` | MIT · 55 |
