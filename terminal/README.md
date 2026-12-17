@@ -14,7 +14,7 @@ Invoke the skill alongside your scenario, for example:
 
 Choose the walkthrough you want:
 
-- `$ipd-boo give me a demo` uses the bundled tutorial below.
+- `$ipd-boo give me a demo` prepares the bundled tutorial below, with a briefing the agent writes.
 - `$ipd-boo walk through path/to/job.py from the start`
 - `$ipd-boo run path/to/job.py and stop before build_associations(...)`
 - `$ipd-boo demo this function with two overlapping groups`
@@ -41,13 +41,15 @@ project directory and target files must still exist.
 
 ### Bundled tutorial
 
-With IPython 8 or newer in your active Python environment, run `./scripts/tutorial.sh` from the skill folder. The debugger pauses before the synthetic demo adds two values and doubles their subtotal.
+Ask the agent for a tutorial (`/ipd-boo give me a tutorial`). It treats `terminal/demo.py` like any existing file: it writes a project briefing, prepares a launcher in `scratch/`, and gives you a `run.sh` to paste into a terminal with IPython 8 or newer. The debugger pauses before the synthetic demo adds two values and doubles their subtotal.
 
 1. Type `records` to inspect the inputs.
 2. Type `s` to step into `summarize`, or `n` to run the call and then type `result`. The subtotal is 5 and the scaled total is 10.
-3. Type `project` to read the bundled briefing (`terminal/demo_context.md`), the sample of what a walkthrough's `project_context.md` looks like.
-4. Optionally try `ask How is the total calculated?` to share the demo source and briefing with Codex.
+3. Type `show-briefing` to read the briefing the agent wrote, the same kind of `project_context.md` a real walkthrough gets.
+4. Optionally try `ask How is the total calculated?` to share the demo source and briefing with the agent.
 5. Type `q` to quit.
+
+To skip the agent, `python terminal/debugger.py --demo --start-at DEBUG_START` runs the same example with no briefing.
 
 ### Retained walkthroughs
 
@@ -203,8 +205,8 @@ launch commands and programmatic calls continue to work without it.
 | `b LINE`, `unt LINE` | Break in the current file; run until that line or later, or the function returns |
 | `h COMMAND` | Explain a command, for example `h b` |
 | `!items.append(4)` | Explicitly change a live object |
-| `context` | Preview the initial snapshot shared with questions |
-| `project` | Show only the saved project briefing shared with questions |
+| `show-context [SECTION]` | Outline the snapshot shared with questions, or read one section (`location`, `source`, `stack`, `locals`, `script`, `briefing`); `show-context all` prints the full JSON |
+| `show-briefing` | Show only the saved project briefing shared with questions |
 | `ask Why is subtotal 5?` | Ask about current source and state |
 | `chat-clear` | Discard question history; keep the target paused |
 | `q` | Quit without automatically rerunning the script |
@@ -240,7 +242,7 @@ followed by a teal variable-change note and dim gray model details.
 
 Stop locations use a green absolute `path/to/file.py:49`, suitable for terminal
 file navigation.
-Function names are available through `w` and `context`. Blue command reminders
+Function names are available through `w` and `show-context`. Blue command reminders
 appear at each stop and when listing source with `l`, `l .`, or `ll`.
 Stops show nine source lines by default (four before and four after the current
 statement when available); no function-key bindings are installed.
@@ -268,7 +270,7 @@ the previous execution stop in that frame, for example
 Inspection, agent questions, and frame navigation do not advance that baseline.
 At most six variables are shown per stop, with an overflow count and value
 previews limited to 120 characters each. Secret-like variable names retain the
-same redaction used by `context`.
+same redaction used by `show-context`.
 
 Change detection uses bounded value summaries and object identities. It does not
 copy entire arrays or dataframes, invoke custom equality/representation methods,
@@ -289,11 +291,11 @@ use `WalkthroughPdb(backend=...)`.
 `scripts/walkthroughs.py prepare` bakes in the agent that prepared it (Claude
 Code gives `claude`, Codex gives `codex`); pass `--backend` to `run.sh` to
 override for one session. `IPD_BOO_BACKEND` sets a default for any launch. With
-`auto` (the default for the bundled tutorial), Codex is used when its CLI is
+`auto` (the default when you launch the debugger directly), Codex is used when its CLI is
 installed, otherwise Claude when the Agent SDK is installed.
 
-The Claude backend is optional: `pip install claude-agent-sdk` in the Python
-environment you launch from. The package bundles the Claude Code runtime and uses
+The Claude backend is optional: `pip install -r requirements.txt` (or just
+`pip install claude-agent-sdk`) in the Python environment you launch from. The package bundles the Claude Code runtime and uses
 your existing Claude login (or `ANTHROPIC_API_KEY`). It runs the same two bounded,
 read-only inspection tools in-process, with every built-in Claude Code tool off
 (`tools=[]`, a deny list, `dontAsk` permissions, no settings files, an empty
@@ -337,6 +339,15 @@ are omitted. The agent may request up to 12 inspections per question. The tools
 resolve object paths rather than evaluating arbitrary Python, and do not call
 properties, run model-written code, mutate objects, or resume execution.
 
+Object paths may use stored fields, literal indexes, and indexes held in frame
+names (`rows[i]`, `table[key]`; the name must hold a plain string or integer).
+A fixed set of read-only views also works, only on built-in types, NumPy arrays
+and exact pandas DataFrame/Series (not subclasses): `len(x)`; `.shape`, `.dtype`,
+`.ndim`, `.size`; DataFrame `.columns`; dict `.keys()` and `.values()`; and for
+pandas `df['col']`, `df[['a', 'b']]`, `.iloc[...]` with integers or slices (Series
+indexing is positional), `.head(n)` and `.tail(n)`. Credential-like names are
+still refused, and every other call, operator, or `.loc` lookup is disabled.
+
 ## Context and access
 
 Each question includes the entry script by default, plus nearby source, stack
@@ -346,7 +357,7 @@ module. The entry script is captured from the source read at debugger launch;
 later edits are not reflected. Small examples are included in full. Larger files
 are shared as a prefix marked `truncated`, within an 8,000-character serialized
 budget (at most half the snapshot budget). This attachment stays available in
-post-mortem inspection and after `chat-clear`. Use `context` to preview it.
+post-mortem inspection and after `chat-clear`. Use `show-context` to preview it.
 
 With `--project-context PATH`, the launcher also reads a UTF-8 Markdown briefing
 once, before executing the target. Missing or unreadable files and invalid UTF-8
@@ -355,7 +366,7 @@ functions, and design choices; it supplements current source and live values,
 which take precedence. It is reference material rather than instructions and
 may become outdated. Regenerate it when preparing a new walkthrough.
 
-The briefing is included in every question and in `context`, including inside
+The briefing is included in every question and in `show-context`, including inside
 imported code, after `chat-clear`, and in post-mortem inspection. File edits after
 launch are not reflected until you restart. It has a separate 4,000-character
 serialized budget (including metadata and JSON escaping), with `truncated` and
@@ -363,19 +374,26 @@ serialized budget (including metadata and JSON escaping), with `truncated` and
 snapshot budget. No model request or additional file read is made while stepping.
 Only `ask` sends the briefing through your existing Codex account. It is shared
 as written, without secret redaction; leave credentials and runtime data out.
-Use `project` to display just that captured briefing as readable text, including
+Use `show-briefing` to display just that captured briefing as readable text, including
 its source path and any truncation notice. It does not step or contact Codex.
+
+Debugger commands that contain a hyphen (`show-context`, `show-briefing`,
+`chat-clear`) cannot collide with a variable in your program. Plain names can: a
+line that starts with a pdb command name runs that command, so use `p NAME` or
+`!NAME` to read a variable that shares a name with one. As a convenience, a
+variable named `ask` or `context` is shown when you type it alone, and `ask
+QUESTION` still asks.
 
 The initial snapshot uses small array/dataframe previews and type names for
 unknown objects. During `ask`, the agent can request additional live reads using
-the inspection tools above. `context` previews the initial snapshot, not these
+the inspection tools above. `show-context` previews the initial snapshot, not these
 subsequent tool results. Large outputs and collections are truncated and marked;
 omitted values are not known to the model. Use `p`/`pp` yourself for unsupported
 inspection or any evaluation you want to control directly.
 
 Names resembling credentials are redacted in local summaries. This is a
 convenience, not comprehensive secret detection: source and ordinary string
-values can contain sensitive material. Use `context` to review the snapshot.
+values can contain sensitive material. Use `show-context` to review the snapshot.
 Only `ask` sends it, under your existing Codex account's data-handling settings.
 Questions can reference earlier answers, but each new snapshot supersedes old
 state. `chat-clear` discards this tool's conversation, not service-side records.
