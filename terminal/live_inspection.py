@@ -18,7 +18,7 @@ TOOLS = [
     {
         "type": "function",
         "name": "debugger_inspect",
-        "description": "Read live paused objects. Empty path lists local names. Paths allow stored fields and literal indexing, e.g. self.controls or splits[0][1], with no function calls. Pages contain actual values, not just previews. Use debugger_partition to verify MECE across entire arrays.",
+        "description": "Read live paused objects. Empty path lists local names. Paths allow stored fields and indexing by literals or by names in the frame, e.g. self.controls, splits[0][1] or rows[i]. A few fixed read-only views also work: len(x); .shape, .dtype, .ndim, .size, .columns; dict .keys()/.values(); and for pandas df['col'], df[['a','b']], df.iloc[0:5], .head(n)/.tail(n). Nothing else is called, and there are no operators or expressions. Pages contain actual values, not just previews. Use debugger_partition to verify MECE across entire arrays.",
         "inputSchema": {
             "type": "object", "additionalProperties": False,
             "properties": {
@@ -253,6 +253,20 @@ def _resolve(frame, path):
     return _resolve_node(frame, tree.body)
 
 
+_PLAIN_KEYS = (str, int, float, bool)
+_NO_VIEW = object()
+
+
+def _pandas_kind(value, *kinds):
+    pandas = sys.modules.get("pandas")
+    return pandas is not None and type(value) in tuple(getattr(pandas, kind) for kind in kinds)
+
+
+def _is_array(value):
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and type(value) is numpy.ndarray
+
+
 def _resolve_node(frame, node):
     if isinstance(node, ast.Name):
         _check_name(node.id)
@@ -260,13 +274,23 @@ def _resolve_node(frame, node):
     if isinstance(node, ast.Attribute):
         _check_name(node.attr)
         value = _resolve_node(frame, node.value)
+        view = _view(value, node.attr)
+        if view is not _NO_VIEW:
+            return view
         attribute = inspect.getattr_static(value, node.attr)
         if inspect.getattr_static(type(attribute), "__get__", None) is not None:
             raise InspectionError("Properties and descriptors are not evaluated. Inspect stored fields or array contents instead.")
         return attribute
+    if isinstance(node, ast.Call):
+        return _call(frame, node)
     if isinstance(node, ast.Subscript):
+        if isinstance(node.value, ast.Attribute) and node.value.attr == "iloc":
+            base = _resolve_node(frame, node.value.value)
+            if not _pandas_kind(base, "DataFrame", "Series"):
+                raise InspectionError("iloc is supported on pandas DataFrame and Series only.")
+            return base.iloc[_positional(_index(node.slice, frame))]
         value = _resolve_node(frame, node.value)
-        key = _index(node.slice)
+        key = _index(node.slice, frame)
         numpy = sys.modules.get("numpy")
         if type(value) is dict:
             if any(type(item) not in (str, int, float, bool, type(None)) for item in value):
@@ -274,22 +298,112 @@ def _resolve_node(frame, node):
             return value[key]
         if type(value) in (list, tuple) or (numpy is not None and type(value) is numpy.ndarray):
             return value[key]
-        raise InspectionError("Indexing is supported for built-in containers and NumPy arrays only.")
-    raise InspectionError("Only names, stored attributes, and literal indexing are allowed. Calls, assignments, and operators are disabled.")
+        if _pandas_kind(value, "DataFrame"):
+            return _select_columns(value, key)
+        if _pandas_kind(value, "Series"):
+            if type(key) in (int, slice):
+                return value.iloc[_positional(key)]
+            raise InspectionError("Series indexing is positional: use an integer or a slice.")
+        raise InspectionError("Indexing is supported for built-in containers, NumPy arrays and pandas objects only.")
+    raise InspectionError("Only names, stored attributes, literal or named indexes, and a few read-only views are allowed. Operators, assignments and other calls are disabled.")
 
 
-def _index(node):
+def _view(value, name):
+    """Fixed read-only views of exact NumPy and pandas types; never a user-defined attribute."""
+    if _is_array(value) or _pandas_kind(value, "DataFrame", "Series"):
+        if name in ("shape", "ndim", "size"):
+            return getattr(value, name)
+        if name == "dtype" and not _pandas_kind(value, "DataFrame"):
+            return str(value.dtype)
+        if name == "columns" and _pandas_kind(value, "DataFrame"):
+            _plain_columns(value)
+            return ["<redacted>" if _hidden(name) else name for name in value.columns[:200]]
+    return _NO_VIEW
+
+
+def _call(frame, node):
+    if node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
+        raise InspectionError("Calls take positional literal arguments only.")
+    func = node.func
+    if isinstance(func, ast.Name) and func.id == "len" and len(node.args) == 1:
+        value = _resolve_node(frame, node.args[0])
+        if type(value) in (list, tuple, dict, set, frozenset, str) or (_is_array(value) and value.ndim >= 1) or _pandas_kind(value, "DataFrame", "Series"):
+            return len(value)
+        raise InspectionError("len() is supported for built-in containers, NumPy arrays and pandas objects only.")
+    if isinstance(func, ast.Attribute) and func.attr in ("head", "tail") and len(node.args) <= 1:
+        _check_name(func.attr)
+        value = _resolve_node(frame, func.value)
+        if not _pandas_kind(value, "DataFrame", "Series"):
+            raise InspectionError("head() and tail() are supported on pandas objects only.")
+        count = _index(node.args[0], frame) if node.args else 5
+        if type(count) is not int or not 0 <= count <= 1000:
+            raise InspectionError("head() and tail() take an integer from 0 to 1000.")
+        return getattr(value, func.attr)(count)
+    if isinstance(func, ast.Attribute) and func.attr in ("keys", "values") and not node.args:
+        value = _resolve_node(frame, func.value)
+        if type(value) is dict:
+            return list(value) if func.attr == "keys" else list(value.values())
+        raise InspectionError("keys() and values() are supported on built-in dicts only.")
+    raise InspectionError("Function calls are disabled except len(x), head(n), tail(n) and dict keys()/values().")
+
+
+def _plain_columns(frame):
+    if any(type(label) not in _PLAIN_KEYS for label in frame.columns):
+        raise InspectionError("Column selection needs plain string or number column labels.")
+
+
+def _select_columns(frame, key):
+    _plain_columns(frame)
+    if type(key) is slice:
+        return frame.iloc[_positional(key)]
+    names = key if type(key) is list else [key]
+    if any(type(name) not in _PLAIN_KEYS for name in names):
+        raise InspectionError("Select columns by plain string or number labels.")
+    for name in names:
+        _check_name(name)
+    if any(name not in set(frame.columns) for name in names):
+        raise KeyError(key)
+    return frame[key]
+
+
+def _positional(key):
+    def check(part):
+        if type(part) is int:
+            return part
+        if type(part) is slice and all(item is None or type(item) is int for item in (part.start, part.stop, part.step)):
+            return part
+        raise InspectionError("Positional indexes must be integers or integer slices.")
+    if type(key) is tuple and len(key) <= 2:
+        return tuple(check(part) for part in key)
+    return check(key)
+
+
+def _index(node, frame):
     if isinstance(node, ast.Constant) and type(node.value) in (str, int):
         if type(node.value) is str:
             _check_name(node.value)
         return node.value
+    if isinstance(node, ast.Name):
+        # A name from the paused frame, used only if it is a plain string or integer.
+        value = _resolve_node(frame, node)
+        numpy = sys.modules.get("numpy")
+        if numpy is not None and type(value) in (numpy.int8, numpy.int16, numpy.int32, numpy.int64, numpy.uint8, numpy.uint16, numpy.uint32, numpy.uint64):
+            value = int(value)
+        if type(value) is str:
+            _check_name(value)
+            return value
+        if type(value) is int:
+            return value
+        raise InspectionError("An index name must hold a plain string or integer.")
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant) and type(node.operand.value) is int:
         return -node.operand.value
     if isinstance(node, ast.Slice):
-        return slice(*(_index(part) if part is not None else None for part in (node.lower, node.upper, node.step)))
+        return slice(*(_index(part, frame) if part is not None else None for part in (node.lower, node.upper, node.step)))
     if isinstance(node, ast.Tuple):
-        return tuple(_index(part) for part in node.elts)
-    raise InspectionError("Indexes must be literal strings, integers, or slices.")
+        return tuple(_index(part, frame) for part in node.elts)
+    if isinstance(node, ast.List) and len(node.elts) <= 50:
+        return [_index(part, frame) for part in node.elts]
+    raise InspectionError("Indexes must be literal strings, integers or slices, or names holding them.")
 
 
 def _members(value):

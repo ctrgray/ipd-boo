@@ -6,6 +6,7 @@ import dis
 import importlib.util
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 import linecache
 from pathlib import Path
@@ -158,11 +159,63 @@ def resolve_backend(choice, codex_command=("codex",)):
 
 def _executable_lines(code):
     """Include nested functions, but exclude the artificial module-entry line."""
-    lines = {line for _, line in dis.findlinestarts(code) if line > 0}
+    lines = {line for _, line in dis.findlinestarts(code) if line is not None and line > 0}
     for constant in code.co_consts:
         if isinstance(constant, types.CodeType):
             lines.update(_executable_lines(constant))
     return lines
+
+
+HYPHENATED = {"chat-clear": "chat_clear", "show-context": "show_context", "show-briefing": "show_briefing"}
+CONTEXT_SECTIONS = ("location", "source", "stack", "locals", "script", "briefing")
+
+
+def _context_outline(payload):
+    frame = payload.get("selected_frame") or {}
+    script, briefing = payload.get("entry_script"), payload.get("project_context")
+    locals_shown = len(payload.get("locals") or {})
+    return [
+        f"location   {frame.get('file', '?')}:{frame.get('line', '?')} in {frame.get('function', '?')} ({payload.get('phase', '?')})",
+        f"source     {len(payload.get('source') or [])} lines around the stop",
+        f"stack      {len(payload.get('stack_selected_to_outer') or [])} frames",
+        f"locals     {locals_shown} shown, {payload.get('omitted_locals', 0)} omitted",
+        "script     " + (f"{script['file']}, {len(script['source'])} of {script['total_characters']} characters" if script else "none"),
+        "briefing   " + (f"{briefing['file']}, {len(briefing['text'])} of {briefing['total_characters']} characters" if briefing else "none"),
+    ]
+
+
+def _context_section(payload, section):
+    frame = payload.get("selected_frame") or {}
+    if section == "location":
+        return [f"{frame.get('file', '?')}:{frame.get('line', '?')} in {frame.get('function', '?')} ({payload.get('phase', '?')})"]
+    if section == "source":
+        rows = [f"{'->' if item['line'] == frame.get('line') else '  '} {item['line']:>4}  {item['text']}" for item in payload.get("source") or []]
+        return rows or ["No source lines."]
+    if section == "stack":
+        return [f"{index}  {item['file']}:{item['line']} in {item['function']}" for index, item in enumerate(payload.get("stack_selected_to_outer") or [])] or ["No stack."]
+    if section == "locals":
+        rows = [f"{name}: {item['summary']}   [{item['type']}]" for name, item in (payload.get("locals") or {}).items()]
+        if payload.get("omitted_locals"):
+            rows.append(f"... {payload['omitted_locals']} more not shown")
+        return rows or ["No locals."]
+    if section == "script":
+        script = payload.get("entry_script")
+        if script is None:
+            return ["No entry script in this context."]
+        rows = ["Entry script: " + script["file"], ""] + script["source"].splitlines()
+        if script["truncated"]:
+            rows.append(f"[Truncated: showing {len(script['source'])} of {script['total_characters']} characters.]")
+        return rows
+    return _briefing_rows(payload.get("project_context"))
+
+
+def _briefing_rows(briefing):
+    if briefing is None:
+        return ["No briefing loaded. Launch with --project-context PATH."]
+    rows = ["Briefing: " + briefing["file"], ""] + briefing["text"].splitlines()
+    if briefing["truncated"]:
+        rows.append(f"[Truncated: showing {len(briefing['text'])} of {briefing['total_characters']} characters.]")
+    return rows
 
 
 class WalkthroughPdb(TerminalPdb):
@@ -233,7 +286,7 @@ class WalkthroughPdb(TerminalPdb):
         """ask QUESTION: explain this stop with a snapshot and read-only live inspection."""
         self.lastcmd = ""
         if not question.strip():
-            self.error("Usage: ask QUESTION. Use context to preview what will be sent.")
+            self.error("Usage: ask QUESTION. Use show-context to preview what will be sent.")
             return
         context = snapshot(self.curframe, self.phase, entry_script=self.entry_script, project_context=self.project_context)
         self.message(self._styled(f"Asking {self._backend_label} (Ctrl-C cancels)...", "agent"))
@@ -257,27 +310,37 @@ class WalkthroughPdb(TerminalPdb):
             self.message("")
 
     def do_context(self, arg):
-        """context: preview ask's initial snapshot; questions may request live inspections."""
-        if arg.strip():
-            self.error("Usage: context (no expression is evaluated).")
+        """context N: set the number of source lines shown around a stop (IPython's own command)."""
+        # A variable named context is more likely what was meant than IPython's setting.
+        frame = self.curframe
+        if frame is not None and ("context" in frame.f_locals or "context" in frame.f_globals):
+            self.default(("context " + arg).strip())
             return
-        self.message(snapshot(self.curframe, self.phase, entry_script=self.entry_script, project_context=self.project_context))
+        return super().do_context(arg)
 
-    def do_project(self, arg):
-        """project: show the launch-time project briefing shared with questions."""
-        if arg.strip():
-            self.error("Usage: project (no arguments).")
-            return
-        if self.project_context is None:
-            self.message("No project context loaded. Launch with --project-context PATH.")
-            return
+    def do_show_context(self, arg):
+        """show-context [SECTION]: outline what ask receives, or show one section (all = full JSON)."""
+        section = arg.strip()
+        payload = json.loads(snapshot(self.curframe, self.phase, entry_script=self.entry_script, project_context=self.project_context))
+        if section == "all":
+            self.message(json.dumps(payload, ensure_ascii=True, indent=2))
+        elif section == "":
+            for row in _context_outline(payload):
+                self.message(_terminal_text(row))
+            self.message("Use show-context SECTION to read one, or show-context all for the full JSON.")
+        elif section in CONTEXT_SECTIONS:
+            for row in _context_section(payload, section):
+                self.message(_terminal_text(row))
+        else:
+            self.error("Usage: show-context [" + " | ".join(CONTEXT_SECTIONS + ("all",)) + "] (no expression is evaluated).")
 
-        # Display only the captured briefing, without reading files or contacting the agent.
-        briefing = self.project_context
-        self.message(self._styled("Project context: " + _terminal_text(briefing["file"]), "filename"))
-        self.message(self._styled(_terminal_text(briefing["text"]), "agent"))
-        if briefing["truncated"]:
-            self.message(f"[Truncated: showing {len(briefing['text'])} of {briefing['total_characters']} characters.]")
+    def do_show_briefing(self, arg):
+        """show-briefing: show the launch-time project briefing shared with questions."""
+        if arg.strip():
+            self.error("Usage: show-briefing (no arguments).")
+            return
+        for row in _briefing_rows(self.project_context):
+            self.message(self._styled(_terminal_text(row), "agent") if row else "")
 
     def do_chat_clear(self, arg):
         """chat-clear: forget question history without restarting the target."""
@@ -300,12 +363,25 @@ class WalkthroughPdb(TerminalPdb):
         # Questions are prose: preserve '?' and ';;' instead of IPython help or pdb chaining.
         if line.lstrip().startswith("ask "):
             return line.lstrip()
-        # cmd.Cmd command names cannot contain a hyphen.
-        if line.strip() == "chat-clear":
-            line = "chat_clear"
-        elif line.strip() == "help chat-clear":
-            line = "help chat_clear"
+        # cmd.Cmd command names cannot contain a hyphen; hyphenated names also cannot
+        # collide with a variable in the program being debugged.
+        words = line.split(None, 2)
+        if words and words[0] in HYPHENATED:
+            line = HYPHENATED[words[0]] + line.strip()[len(words[0]):]
+        elif len(words) == 2 and words[0] == "help" and words[1] in HYPHENATED:
+            line = "help " + HYPHENATED[words[1]]
+        elif self._ask_is_a_variable(line):
+            self.message(self._styled("(ask is also a variable here, so showing it; type ask QUESTION to ask.)", "agent"))
+            line = "p " + line.strip()
         return super().precmd(line)
+
+    def _ask_is_a_variable(self, line):
+        # "ask" alone or "ask.x" / "ask[0]" reads like the variable, not a question.
+        stripped = line.strip()
+        if not (stripped == "ask" or re.match(r"ask[^\s\w]", stripped)):
+            return False
+        frame = self.curframe
+        return frame is not None and ("ask" in frame.f_locals or "ask" in frame.f_globals)
 
     def print_stack_entry(self, frame_lineno, *args, **kwargs):
         self.message("\n" + self._styled(SHORTCUTS, "shortcuts"))
@@ -584,8 +660,8 @@ def _print_intro(model, label="Codex", *, check_debugger_skip=False):
         ),
         (
             ("ask QUESTION", "Ask about this stop"),
-            ("context", "Preview what the agent sees"),
-            ("project", "Show the saved project briefing"),
+            ("show-context", "Outline what the agent sees"),
+            ("show-briefing", "Show the saved project briefing"),
             ("Ctrl-C", "Cancel a question"),
         ),
         (
