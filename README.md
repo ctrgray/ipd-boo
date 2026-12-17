@@ -72,20 +72,24 @@ What it does *not* promise: a questioned agent can still read any value you can 
 
 ## How it compares
 
-Based on a web search in December 2026 of descriptions and READMEs. I haven't read the other projects' source, so check star counts, maintenance and licenses yourself.
+Checked in December 2026 by reading each project's README, `pyproject.toml` and, where noted, source. Stars and sizes drift, so treat them as a snapshot. "Arbitrary code" means the agent (or model) can get Python run in the debugged process.
 
-| Project | No API key | Small, standalone | Agent can run code | Pros | Cons |
+| Project | Needs its own API key | Uses your Claude/Codex login | Agent can run arbitrary code | Footprint | License · stars |
 |---|---|---|---|---|---|
-| **ipd-boo** | Yes: Codex or Claude login | Yes: one folder | No: allow-listed reads only | You drive; read-only; shows what the agent sees | New, single author, Python only |
-| [ChatDBG](https://pypi.org/project/ChatDBG/) | Probably not (model API by default) | Larger: pdb, lldb, gdb | Issues debugger commands | Peer-reviewed ([paper](https://arxiv.org/html/2403.16354v2)); `why` command | Key or proxy; wider surface to audit |
-| [llm-debug](https://github.com/arthursw/llm-debug) | No: OpenAI or OpenRouter | Likely | N/A: prompt only | Works in pdb, ipdb, Jupyter | Needs a key; README warns against use |
-| [mcp-pdb](https://github.com/samefarrar/mcp-pdb) | Yes: your agent supplies the model | Likely | Yes: arbitrary pdb and Python | MIT; pytest mode; active | Agent drives and executes code; its docs say trusted environments only |
-| [pdb-mcp](https://pypi.org/project/pdb-mcp/) | Yes (MCP) | Likely | Yes | Persistent session; `uvx` run | Same execution risk |
-| [python-debug-skill](https://github.com/maspectra/python-debug-skill) | Yes: Claude Code skill | A folder, via tmux | Yes | Skill packaging like this one | Agent types into a live pdb; needs tmux |
-| debugpy MCPs ([mcp-debugger](https://github.com/debugmcp/mcp-debugger), [polybugger-mcp](https://pypi.org/project/polybugger-mcp/1.7.0/), [AIDB](https://socket.dev/pypi/package/ai-debugger-inc)) | Yes (MCP) | No: DAP stack, often multi-language | Yes | Real breakpoints; many languages | Heavy to audit; arbitrary evaluation |
-| [Wing IDE Pro](https://en.wikipedia.org/wiki/Wing_IDE) | Yes: ACP agents | No: full commercial IDE | Unknown | Polished | Paid; not a folder |
+| **ipd-boo** | **No** | **Yes** (Codex app-server or Claude Agent SDK) | **No**: allow-listed reads only | 7 Python files, about 2,100 lines; IPython, plus `claude-agent-sdk` for Claude | No license file yet · private repo |
+| [ChatDBG](https://github.com/plasma-umass/ChatDBG) | **Yes**: `OPENAI_API_KEY` (via litellm; default `gpt-4o`) | No: none documented | **Partly**: `debug` sends pdb commands and `info` runs `eval` on model text; v0.7.0 notes say "safe by default", with `--unsafe` to lift it (sandbox not read) | 12 runtime dependencies including a pinned `litellm`; Python 3.11+; pdb, lldb and gdb | Apache-2.0 · 1.1k |
+| [llm-debug](https://github.com/arthursw/llm-debug) | **Yes** by default (OpenAI, Anthropic, others); local Ollama needs none | No: none documented | **Yes**: runs model code blocks with `exec` after a y/n prompt | 1 module, about 480 lines; one dependency (`openai`) | MIT · 2 |
+| [mcp-pdb](https://github.com/samefarrar/mcp-pdb) | No (the MCP client supplies the model) | Yes, through your agent | **Yes**: `send_pdb_command`, `examine_variable`; no allow-list. The README says "trusted environments only" | 3 files, about 1,400 lines; `mcp`, `remote-pdb` | MIT · 55 |
+| [pdb-mcp](https://github.com/zc277584121/pdb-mcp) | No | Yes, through your agent | **Yes**: `execute_pdb_command` writes straight to pdb, including `!` statements; no warning in the README | 3 files, about 600 lines; `mcp`, `pytest`; launches with `shell=True` | License unclear (Apache-2.0 on GitHub, MIT in the README) · 0 |
+| [python-debug-skill](https://github.com/maspectra/python-debug-skill) | No | Yes (a Claude Code skill) | **Yes**: "send any pdb command" and `p <expr>` | `SKILL.md` plus 3 shell scripts; needs tmux | MIT · 5 |
+| [mcp-debugger](https://github.com/debugmcp/mcp-debugger) | No | Yes, through your agent | **Yes**: `evaluate_expression` (output redaction is on by default but is masking, not a restriction) | Large (about 1,400 commits, 29 tools); Node 22+ plus a toolchain per language | MIT · 199 |
+| [AIDB](https://github.com/ai-debugger-inc/aidb) | No | Yes, through your agent | **Yes**: documents live code patching of running functions | `aiofiles`, `mcp`, `psutil`; downloads debug-adapter binaries on first run | Apache-2.0 · 22 |
+| [DebugMCP](https://github.com/microsoft/DebugMCP) | No | Yes, through your agent | **Yes**: `evaluate_expression`; redaction limits output, not evaluation | VS Code extension (a standalone CLI is in preview) | MIT · 599 |
+| [Wing IDE Pro](https://wingware.com/doc/aiagents/setup) | Not itself, but you bring a subscription or API key for the agent | Yes, for agents you are signed into (the Claude Code ACP adapter needs an API key instead) | **Yes**: its debug MCP can "evaluate expressions"; no read-only mode documented | Full commercial IDE, US$179 a year | Proprietary |
 
-**Pick another tool if** you want the agent to drive the debugger on its own (use mcp-pdb or a debugpy MCP, and accept that it can run code), need other languages, or want a full IDE. **Pick ipd-boo if** you want to stay at the keyboard, ask questions, and be able to say exactly what the agent could read.
+**Not checked:** polybugger-mcp (its package page did not load). No tool I checked combined your own login, read-only inspection and a footprint small enough to read in an afternoon, but I only looked at the projects above and did not run a broad search for others.
+
+**Pick another tool if** you want the agent to drive the debugger on its own and accept that it can run code (mcp-pdb is the simplest; the debugpy and DAP tools cover other languages), or you want a full IDE (Wing). **Pick ipd-boo if** you want to stay at the keyboard, ask questions, and be able to say exactly what the agent could read.
 
 ## Notes
 
