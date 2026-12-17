@@ -175,6 +175,8 @@ editing lines above it does not invalidate the starting point.
   Prefer its absolute path for a separate terminal whose working directory is unknown;
   use a shorter `./.claude/skills/ipd-boo/scratch/.../run.sh` when the terminal is already at the project
   root. The launch script handles the working directory and debugger arguments.
+- Put every command you ask the user to run on its own copyable line. In chat,
+  use a code block containing only the command, without a shell or debugger prompt.
 - Remind the user briefly that `s` steps in, typing a Python expression inspects
   its value, and `ask ...` asks a question. The user owns the terminal; do not
   claim live access to its state. The launcher includes the generated driver source in every question by
