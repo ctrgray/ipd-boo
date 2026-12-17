@@ -1,0 +1,7 @@
+# Needed to run the debugger.
+ipython>=8
+
+# Needed only for the Claude backend (--backend claude); Codex needs no package.
+claude-agent-sdk>=0.2.195
+
+# Optional, not listed: NumPy and pandas, used only when the code you are debugging uses them.

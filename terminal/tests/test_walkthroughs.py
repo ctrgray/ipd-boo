@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from walkthroughs import new_walkthrough, prune_walkthroughs, write_launcher
+from walkthroughs import detect_caller, new_walkthrough, prune_walkthroughs, write_launcher
 
 
 class WalkthroughTests(unittest.TestCase):
@@ -182,8 +182,23 @@ class WalkthroughTests(unittest.TestCase):
         context_index = handoff["argv"].index("--project-context")
         self.assertEqual(handoff["argv"][context_index + 1], str(folder / "project_context.md"))
 
+    def test_backend_is_baked_into_the_launcher_and_the_caller_is_detected(self):
+        example = new_walkthrough("backend")
+        driver = example / "demo.py"
+        driver.write_text("# DEBUG_START\nvalue = 1\n")
+        text = write_launcher(driver, self.project, backend="claude").read_text()
+        self.assertIn("--backend claude", text)
+        self.assertNotIn("--backend", write_launcher(driver, self.project).read_text())
+        with self.assertRaises(ValueError):
+            write_launcher(driver, self.project, backend="gemini")
+        self.assertEqual(detect_caller({"CLAUDECODE": "1"}), "claude")
+        self.assertEqual(detect_caller({"CODEX_THREAD_ID": "t"}), "codex")
+        self.assertEqual(detect_caller({"PATH": "/usr/bin"}), "auto")
+
     def command(self, *arguments):
-        return subprocess.run([sys.executable, "-B", str(self.helper), *arguments], check=True, capture_output=True, text=True)
+        # Keep the run independent of whichever agent happens to be running the tests.
+        env = {name: value for name, value in os.environ.items() if name != "CLAUDECODE" and not name.startswith("CODEX_")}
+        return subprocess.run([sys.executable, "-B", str(self.helper), *arguments], check=True, capture_output=True, text=True, env=env)
 
     def example(self, name, stamp):
         folder = self.scratch / name

@@ -94,6 +94,83 @@ class InspectionTests(unittest.TestCase):
         self.assertNotIn(api_token, str(inspector('debugger_inspect', {})))
         self.assertIn('Hostile', inspector('debugger_inspect', {'path': 'hostile'})['summary'])
 
+    def test_indexes_by_frame_names_and_reads_fixed_views(self):
+        rows, i, key, table = [{'a': 1}, {'a': 2}], 1, 'a', {'x': [10, 20]}
+        flag, text = True, 'hi'
+        inspector = LiveInspector(inspect.currentframe())
+
+        def value(path):
+            return inspector('debugger_inspect', {'path': path})
+
+        self.assertEqual(value('rows[i][key]')['value'], 2)
+        self.assertEqual(value('rows[-2]')['items'][0]['value'], 1)
+        self.assertEqual(value('len(rows)')['value'], 2)
+        self.assertEqual(value('len(table)')['value'], 1)
+        self.assertEqual(value('table.keys()')['items'][0]['value'], 'x')
+        self.assertEqual(value('table.values()')['items'][0]['value']['type'], 'builtins.list')
+        # Names must hold a plain string or integer, and still obey the privacy filter.
+        for path in ('rows[flag]', 'rows[rows]', 'rows[text.upper()]', 'len(rows, 1)', 'len(5)', 'len(*rows)', 'table.pop()', 'rows[i + 1]'):
+            with self.subTest(path=path):
+                self.assertIn('error', value(path))
+
+    def test_named_index_cannot_leak_credential_names_or_run_hooks(self):
+        class Hostile:
+            def __len__(self):
+                raise AssertionError('len executed')
+
+            def keys(self):
+                raise AssertionError('keys executed')
+
+        secret_key, hostile, data = 'api_key', Hostile(), {'api_key': 'not-for-sharing', 'ok': 1}
+        inspector = LiveInspector(inspect.currentframe())
+        for path in ('data[secret_key]', 'len(hostile)', 'hostile.keys()'):
+            with self.subTest(path=path):
+                result = inspector('debugger_inspect', {'path': path})
+                self.assertIn('error', result)
+                self.assertNotIn('not-for-sharing', str(result))
+
+    @unittest.skipIf(np is None, 'NumPy not installed')
+    def test_numpy_views_and_numpy_integer_indexes(self):
+        grid, position = np.zeros((3, 4)), np.int64(2)
+        values = [5, 6, 7]
+        inspector = LiveInspector(inspect.currentframe())
+        self.assertEqual(inspector('debugger_inspect', {'path': 'grid.shape'})['items'][1]['value'], 4)
+        self.assertEqual(inspector('debugger_inspect', {'path': 'grid.dtype'})['value'], 'float64')
+        self.assertEqual(inspector('debugger_inspect', {'path': 'grid.size'})['value'], 12)
+        self.assertEqual(inspector('debugger_inspect', {'path': 'values[position]'})['value'], 7)
+        self.assertEqual(inspector('debugger_inspect', {'path': 'len(grid)'})['value'], 3)
+
+    @unittest.skipIf(pd is None or np is None, 'pandas and NumPy not installed')
+    def test_pandas_column_row_and_head_reads_are_positional_and_filtered(self):
+        class Sub(pd.DataFrame):
+            @property
+            def _constructor(self):
+                raise AssertionError('subclass hook executed')
+
+        frame = pd.DataFrame({'a': [1, 2, 3], 'b': [4, 5, 6], 'api_token': ['x', 'y', 'z']})
+        sub, column = Sub({'a': [1]}), 'b'
+        inspector = LiveInspector(inspect.currentframe())
+
+        def read(path):
+            return inspector('debugger_inspect', {'path': path})
+
+        self.assertEqual([item['values'] for item in read('frame["a"]')['items']], [1, 2, 3])
+        self.assertEqual([item['values'] for item in read('frame[column]')['items']], [4, 5, 6])
+        self.assertEqual(read('frame[["a","b"]]')['shape'], [3, 2])
+        self.assertEqual(read('frame.iloc[0:2]')['shape'], [2, 3])
+        self.assertEqual(read('frame.head(2)')['shape'], [2, 3])
+        self.assertEqual(read('frame.tail()')['shape'], [3, 3])
+        self.assertEqual(read('len(frame)')['value'], 3)
+        self.assertEqual(read('frame.shape')['items'][0]['value'], 3)
+        self.assertEqual(read('frame.columns')['items'][2]['value'], '<redacted>')
+        for path in ('frame["api_token"]', 'frame[["a","api_token"]]', 'frame["missing"]', 'frame.loc[0]', 'frame.head(5000)',
+                     'frame.sum()', 'frame.iloc[[0, 1]]', 'sub["a"]', 'len(sub)', 'sub.head()', 'sub.shape'):
+            with self.subTest(path=path):
+                self.assertIn('error', read(path))
+        series = frame['a']
+        self.assertEqual(read('series[1]')['value'], 2)
+        self.assertEqual(read('series.dtype')['value'], 'int64')
+
     @unittest.skipIf(np is None, 'NumPy not installed')
     def test_partition_rejects_objects_nan_and_oversized_inputs(self):
         class Hostile:

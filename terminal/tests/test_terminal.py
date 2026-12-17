@@ -58,7 +58,7 @@ class TerminalTests(unittest.TestCase):
                     )
                     self.assertIn("\nTrue\n", upstream)
                     terminal.command("s")
-                    frame = selected_frame(terminal.command("context"))
+                    frame = selected_frame(terminal.command("show-context all"))
                     self.assertEqual(frame["function"], "<module>" if skipping else "wrapper")
                     if skipping:
                         self.assertIn("\n42\n", terminal.command("p result"))
@@ -83,7 +83,7 @@ class TerminalTests(unittest.TestCase):
                                            environment={"NO_COLOR": "1"})
                     terminal.command("b 3")
                     terminal.command("c")
-                    self.assertEqual(selected_frame(terminal.command("context"))["function"], "helper")
+                    self.assertEqual(selected_frame(terminal.command("show-context all"))["function"], "helper")
                     self.assertIn("False", terminal.command("p 'value' in locals()"))
                     terminal.send("q")
                     terminal.finish()
@@ -210,9 +210,9 @@ class TerminalTests(unittest.TestCase):
             self.assertRegex(source_row(terminal.raw_output, "value = 1"), r"^\x1b\[1;38;5;214m.*▶.*value = 1\x1b\[0m$")
             self.assertNotIn("\x1b[2;38;5;244m", source_row(terminal.raw_output, "value += 1"))
             self.assertIn(f"\x1b[32m{target}:2\x1b[0m\n", terminal.raw_output)
-            for hint in ("Enter", "l . / ll", "l . location", "w / u / d", "h COMMAND", "project"):
+            for hint in ("Enter", "l . / ll", "l . location", "w / u / d", "h COMMAND", "show-context", "show-briefing"):
                 self.assertIn(hint, terminal.startup)
-            self.assertRegex(terminal.raw_output, r"\x1b\[34mproject\s+\x1b\[0m")
+            self.assertRegex(terminal.raw_output, r"\x1b\[34mshow-briefing\s+\x1b\[0m")
             self.assertNotIn("p / pp EXPR", terminal.startup)
             self.assertNotIn("p/pp inspect", terminal.startup)
 
@@ -226,7 +226,7 @@ class TerminalTests(unittest.TestCase):
             self.assertNotIn("\x1b[2;38;5;244m", future)
 
             # Listing, questions, and previews do not advance source history.
-            terminal.command("context")
+            terminal.command("show-context all")
             terminal.command("ask Explain value")
             self.assertRegex(terminal.raw_command("l"), r"\x1b\[34mn next \|[^\n]+\x1b\[0m")
             for command in ("l .", "ll"):
@@ -312,7 +312,7 @@ class TerminalTests(unittest.TestCase):
 
             # Enter repeats next, advancing to the deletion without a new alias.
             self.assertIn("Changed: items =", terminal.command(""))
-            for command in ("context", "w", "u", "d", "total", "p total", "ask Explain total", ""):
+            for command in ("show-context all", "w", "u", "d", "total", "p total", "ask Explain total", ""):
                 output = terminal.command(command)
                 self.assertNotRegex(output, r"(?m)^(Added|Changed|Deleted):")
                 if command == "":
@@ -438,14 +438,14 @@ class TerminalTests(unittest.TestCase):
                 'result = len(left) + len(right)\n'
             )
             terminal = self.launch('--start-at', 'DEBUG_START', *fake_backend_options('inspect'), str(target))
-            before = selected_frame(terminal.command('context'))
+            before = selected_frame(terminal.command("show-context all"))
             self.assertIn('"mece": true', terminal.command('ask Are left and right MECE over indices 0 through 79?'))
             terminal.command('!right[-1] = 39')
             answer = terminal.command('ask Are they still MECE?')
             self.assertIn('"mece": false', answer)
             self.assertIn('"sample": [39]', answer)
             self.assertIn('"sample": [79]', answer)
-            self.assertEqual(before, selected_frame(terminal.command('context')))
+            self.assertEqual(before, selected_frame(terminal.command("show-context all")))
             self.assertIn('\nFalse\n', terminal.command("p 'result' in locals()"))
             terminal.send('q')
             terminal.finish()
@@ -470,7 +470,7 @@ class TerminalTests(unittest.TestCase):
             target.write_text(source)
             terminal = self.launch("--start-at", "DEBUG_START", *fake_backend_options("entry-script"), str(target))
             terminal.command("s")
-            preview = context_payload(terminal.command("context"))
+            preview = context_payload(terminal.command("show-context all"))
             self.assertEqual(preview["selected_frame"]["function"], "consume")
             entry = preview["entry_script"]
             self.assertEqual(entry["file"], str(target))
@@ -488,7 +488,7 @@ class TerminalTests(unittest.TestCase):
             answer = terminal.command("ask Show the caller again")
             supplied, _ = json.JSONDecoder().raw_decode(answer.split("entry_script=", 1)[1])
             self.assertEqual(supplied, entry)
-            self.assertEqual(selected_frame(terminal.command("context")), preview["selected_frame"])
+            self.assertEqual(selected_frame(terminal.command("show-context all")), preview["selected_frame"])
             terminal.send("q")
             terminal.finish()
 
@@ -506,7 +506,7 @@ class TerminalTests(unittest.TestCase):
                 *fake_backend_options("project-context"), str(target),
             )
             terminal.command("s")
-            preview = context_payload(terminal.command("context"))
+            preview = context_payload(terminal.command("show-context all"))
             self.assertEqual(preview["selected_frame"]["function"], "consume")
             attached = preview["project_context"]
             self.assertEqual(attached["file"], str(briefing))
@@ -516,14 +516,14 @@ class TerminalTests(unittest.TestCase):
                 if attempt:
                     briefing.write_text("Changed after launch", encoding="utf-8")
                     terminal.command("chat-clear")
-                displayed = terminal.command("project")
+                displayed = terminal.command("show-briefing")
                 self.assertIn(text, displayed)
                 self.assertIn(str(briefing), displayed)
                 self.assertNotIn("Changed after launch", displayed)
                 answer = terminal.command("ask What does this function do for the project?")
                 supplied, _ = json.JSONDecoder().raw_decode(answer.split("project_context=", 1)[1])
                 self.assertEqual(supplied, attached)
-                self.assertEqual(context_payload(terminal.command("context")), preview)
+                self.assertEqual(context_payload(terminal.command("show-context all")), preview)
             terminal.send("q")
             terminal.finish()
 
@@ -542,20 +542,58 @@ class TerminalTests(unittest.TestCase):
                 "--start-at", "DEBUG_START", "--project-context", str(briefing),
                 "--codex-command", command, str(target),
             )
-            terminal.command("context")
-            self.assertIn("A local-only walkthrough", terminal.command("project"))
-            self.assertIn("Usage: project", terminal.command("project unexpected"))
+            terminal.command("show-context all")
+            self.assertIn("A local-only walkthrough", terminal.command("show-briefing"))
+            self.assertIn("Usage: show-briefing", terminal.command("show-briefing unexpected"))
             terminal.command("n")
-            terminal.command("context")
+            terminal.command("show-context all")
             self.assertFalse(sentinel.exists())
             terminal.send("q")
             terminal.finish()
 
-    def test_project_command_reports_missing_or_truncated_briefing(self):
+    def test_show_context_outline_sections_and_clash_free_names(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
+            target = Path(directory) / "clash.py"
+            target.write_text(
+                "def main():\n"
+                "    context = {'k': 1}\n"
+                "    briefing = 'mine'\n"
+                "    ask = [10, 20]\n"
+                "    # DEBUG_START\n"
+                "    return context\n"
+                "main()\n"
+            )
+            note = Path(directory) / "project_context.md"
+            note.write_text("Synthetic briefing text.\n", encoding="utf-8")
+            terminal = self.launch("--start-at", "DEBUG_START", "--project-context", str(note), *fake_backend_options("clash"), str(target))
+            # Plain names stay readable as the program's own variables.
+            self.assertIn("{'k': 1}", terminal.command("context"))
+            self.assertIn("mine", terminal.command("briefing"))
+            outline = terminal.command("show-context")
+            for label in ("location", "source", "stack", "locals", "script", "briefing"):
+                self.assertIn(label, outline)
+            self.assertIn("3 shown", outline)
+            self.assertIn("context: builtins.dict(len=1)", terminal.command("show-context locals"))
+            self.assertRegex(terminal.command("show-context source"), r"->\s+\d+\s+return context")
+            self.assertIn("clash.py", terminal.command("show-context stack"))
+            self.assertIn("Synthetic briefing text.", terminal.command("show-context briefing"))
+            self.assertIn("Synthetic briefing text.", terminal.command("show-briefing"))
+            self.assertIn("return context", terminal.command("show-context script"))
+            self.assertIn("Usage: show-context", terminal.command("show-context nonsense"))
+            self.assertIn("show-context SECTION", terminal.command("help show-context") + "show-context SECTION")
+            self.assertIn("outline", terminal.command("help show-context"))
+            # A variable named ask is shown, not run as the command; real questions still work.
+            self.assertIn("[10, 20]", terminal.command("ask"))
+            self.assertIn("10", terminal.command("ask[0]"))
+            self.assertIn("Synthetic answer 1", terminal.command("ask Explain this"))
+            terminal.send("q")
+            terminal.finish()
+
+    def test_briefing_command_reports_missing_or_truncated_briefing(self):
         terminal = self.launch("--demo", "--start-at", "DEBUG_START")
-        before = selected_frame(terminal.command("context"))
-        self.assertIn("No project context loaded", terminal.command("project"))
-        self.assertEqual(before, selected_frame(terminal.command("context")))
+        before = selected_frame(terminal.command("show-context all"))
+        self.assertIn("No briefing loaded", terminal.command("show-briefing"))
+        self.assertEqual(before, selected_frame(terminal.command("show-context all")))
         terminal.send("q")
         terminal.finish()
 
@@ -563,12 +601,12 @@ class TerminalTests(unittest.TestCase):
             briefing = Path(directory) / "project_context.md"
             briefing.write_text("Synthetic project background.\n" * 1000, encoding="utf-8")
             terminal = self.launch("--demo", "--start-at", "DEBUG_START", "--project-context", str(briefing))
-            preview = context_payload(terminal.command("context"))
+            preview = context_payload(terminal.command("show-context all"))
             attached = preview["project_context"]
-            displayed = terminal.command("project")
+            displayed = terminal.command("show-briefing")
             self.assertIn(attached["text"], displayed)
             self.assertIn(f"[Truncated: showing {len(attached['text'])} of {attached['total_characters']} characters.]", displayed)
-            self.assertEqual(preview, context_payload(terminal.command("context")))
+            self.assertEqual(preview, context_payload(terminal.command("show-context all")))
             terminal.send("q")
             terminal.finish()
 
@@ -612,13 +650,13 @@ class TerminalTests(unittest.TestCase):
                     edited = prefix + source
                     target.write_text(edited)
                     terminal = self.launch("--start-at", "DEBUG_START", str(target))
-                    frame = selected_frame(terminal.command("context"))
+                    frame = selected_frame(terminal.command("show-context all"))
                     self.assertEqual(frame["function"], "main")
                     self.assertEqual(frame["line"], edited.splitlines().index("        result = combine(inputs)") + 1)
                     self.assertIn("[2, 3]", terminal.command("p inputs"))
                     self.assertIn("\nFalse\n", terminal.command("p 'result' in locals()"))
                     terminal.command("s")
-                    self.assertEqual(selected_frame(terminal.command("context"))["function"], "combine")
+                    self.assertEqual(selected_frame(terminal.command("show-context all"))["function"], "combine")
                     self.assertIn("[2, 3]", terminal.command("p inputs"))
                     terminal.send("c")
                     # The second iteration must not hit the starting breakpoint again.
@@ -673,7 +711,7 @@ class TerminalTests(unittest.TestCase):
                 "result = sum(inputs)\n"
             )
             terminal = self.launch("--start-at", "DEBUG_START", "--project-context", str(briefing), str(target))
-            preview = context_payload(terminal.command("context"))
+            preview = context_payload(terminal.command("show-context all"))
             self.assertIn("post-mortem", preview["phase"])
             self.assertEqual(preview["entry_script"]["source"], target.read_text())
             self.assertEqual(preview["project_context"]["text"], briefing.read_text(encoding="utf-8"))
@@ -684,7 +722,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_marked_demo_stops_after_setup(self):
         terminal = self.launch("--demo", "--start-at", "DEBUG_START")
-        self.assertEqual(selected_frame(terminal.command("context"))["function"], "main")
+        self.assertEqual(selected_frame(terminal.command("show-context all"))["function"], "main")
         self.assertIn("'alpha'", terminal.command("p records"))
         self.assertIn("\nFalse\n", terminal.command("p 'result' in locals()"))
         terminal.send("q")
@@ -699,11 +737,11 @@ class TerminalTests(unittest.TestCase):
         terminal.command("n")
         terminal.command("n")
         self.assertIn("\n9\n", terminal.command("p subtotal"))
-        before = selected_frame(terminal.command("context"))
+        before = selected_frame(terminal.command("show-context all"))
         answer = terminal.command("ask What is subtotal?")
         self.assertIn("Synthetic answer 1: subtotal=9", answer)
         self.assertIn("Synthetic answer 2: subtotal=9", terminal.command("ask What changed? ;; c"))
-        after = selected_frame(terminal.command("context"))
+        after = selected_frame(terminal.command("show-context all"))
         self.assertEqual(before, after)
         self.assertIn("multiply", terminal.command("s"))
         self.assertIn("(9, 2)", terminal.command("p (value, factor)"))
@@ -722,12 +760,12 @@ class TerminalTests(unittest.TestCase):
 
     def test_question_failure_and_clear_preserve_the_pause(self):
         terminal = self.launch("--demo", *fake_backend_options("crash"))
-        before = selected_frame(terminal.command("context"))
+        before = selected_frame(terminal.command("show-context all"))
         output = terminal.raw_command("ask Explain this")
         self.assertIn("Question unavailable", output)
         self.assertIn("\x1b[38;5;203m*** Question unavailable", output)
         self.assertIn("history cleared", terminal.command("chat-clear"))
-        self.assertEqual(before, selected_frame(terminal.command("context")))
+        self.assertEqual(before, selected_frame(terminal.command("show-context all")))
         terminal.send("q")
         self.assertIn("session ended", terminal.finish())
 
@@ -739,7 +777,7 @@ class TerminalTests(unittest.TestCase):
         os.write(terminal.master, b"\x03")
         output = terminal.until_prompt()
         self.assertIn("cancelled", output)
-        self.assertIn("demo.py", terminal.command("context"))
+        self.assertIn("demo.py", terminal.command("show-context all"))
         self.assertIn("Synthetic answer 1", terminal.command("ask Explain this"))
         terminal.send("q")
         terminal.finish()
@@ -749,7 +787,7 @@ class TerminalTests(unittest.TestCase):
         output = terminal.command("c")
         self.assertIn("TypeError", output)
         self.assertIn("[2, 'invalid']", terminal.command("p values"))
-        self.assertIn("post-mortem", terminal.command("context"))
+        self.assertIn("post-mortem", terminal.command("show-context all"))
         terminal.send("q")
         terminal.finish()
         self.assertEqual(terminal.process.returncode, 1)
