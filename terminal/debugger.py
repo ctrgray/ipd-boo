@@ -33,6 +33,7 @@ from claude_backend import DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL, ClaudeBackend
 from codex_backend import DEFAULT_MODEL, BackendError, CodexBackend
 from live_inspection import LiveInspector
 from presentation import LocalChanges, TerminalStyle, TerminalText, temporary_screen
+from walkthrough_privacy import ScreeningError
 from walkthrough_todos import RunTodos, managed_folder
 from walkthrough_context import project_briefing, script_context, snapshot
 
@@ -303,17 +304,17 @@ class WalkthroughPdb(TerminalPdb):
         if not question.strip():
             self.error("Usage: ask QUESTION. Use show-context to preview what will be sent.")
             return
-        context = snapshot(self.curframe, self.phase, entry_script=self.entry_script, project_context=self.project_context)
         self.message(self._styled(f"Asking {self._backend_label} (Ctrl-C cancels)...", "agent"))
         answer_text = TerminalText()
         try:
+            context = snapshot(self.curframe, self.phase, entry_script=self.entry_script, project_context=self.project_context)
             for chunk in self._codex_backend.ask(question, context, inspector=LiveInspector(self.curframe)):
                 self.stdout.write(self._styled(answer_text.feed(chunk), "agent"))
                 self.stdout.flush()
         except KeyboardInterrupt:
             self._codex_backend.close()
             self.message(self._styled("\nQuestion cancelled. Target remains paused.", "agent"))
-        except (BackendError, OSError) as error:
+        except (BackendError, ScreeningError, OSError) as error:
             self._codex_backend.close()
             self.message("")
             self.error("Question unavailable: " + _terminal_text(str(error)))

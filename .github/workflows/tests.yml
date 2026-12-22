@@ -1,0 +1,31 @@
+name: Debugger tests
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13', '3.15']
+        dependencies: [requirements.txt, requirements-dev.txt]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dependencies
+        run: python -m pip install -r "${{ matrix.dependencies }}"
+      - name: Run offline tests with fake backends
+        timeout-minutes: 5
+        run: |
+          home=$(mktemp -d)
+          trap 'rm -rf "$home"' EXIT
+          env -i HOME="$home" PATH="$PATH" LANG=C.UTF-8 TERM=xterm-256color \
+            LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" PYTHONDONTWRITEBYTECODE=1 \
+            python -B -m unittest discover -s terminal/tests -v

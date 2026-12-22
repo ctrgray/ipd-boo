@@ -11,6 +11,7 @@ import threading
 import time
 
 from live_inspection import TOOLS
+from walkthrough_privacy import prompt as screened_prompt, tool_response
 
 
 DEFAULT_MODEL = "gpt-6-luna"
@@ -68,13 +69,14 @@ class CodexBackend:
 
     def ask(self, question, context, *, inspector=None):
         """Yield streamed answer text; leave target execution entirely untouched."""
+        prompt = screened_prompt(question, context)
         deadline = time.monotonic() + self.timeout
         try:
             self._ensure_started(deadline)
             response = self._request("turn/start", {
                 "threadId": self.thread_id,
                 "effort": "low",
-                "input": [{"type": "text", "text": "CURRENT DEBUGGER SNAPSHOT:\n" + context + "\nQUESTION:\n" + question}],
+                "input": [{"type": "text", "text": prompt}],
             }, deadline, allow_inspection=True)
             self.turn_id = response["turn"]["id"]
             streamed = set()
@@ -256,10 +258,10 @@ class CodexBackend:
                 or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id):
             self._send({"id": message["id"], "error": {"code": -32601, "message": "Only current-frame debugger inspection tools are available."}})
             raise BackendError("Unexpected inspection request blocked.")
-        result = inspector(tool, params.get("arguments"))
+        text, failed = tool_response(inspector(tool, params.get("arguments")))
         self._send({"id": message["id"], "result": {
-            "contentItems": [{"type": "inputText", "text": json.dumps(result, ensure_ascii=True)}],
-            "success": "error" not in result,
+            "contentItems": [{"type": "inputText", "text": text}],
+            "success": not failed,
         }})
 
     @staticmethod

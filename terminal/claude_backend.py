@@ -7,7 +7,6 @@ read-only inspection tools, served in-process; every built-in Claude Code tool i
 """
 
 import asyncio
-import json
 import queue
 import shutil
 import tempfile
@@ -16,6 +15,7 @@ import time
 
 from codex_backend import BackendError
 from live_inspection import TOOLS
+from walkthrough_privacy import prompt as screened_prompt, tool_response
 
 
 DEFAULT_MODEL = "claude-haiku-5-5"
@@ -78,12 +78,12 @@ class ClaudeBackend:
 
     def ask(self, question, context, *, inspector=None):
         """Yield streamed answer text; leave target execution entirely untouched."""
+        prompt = screened_prompt(question, context)
         deadline = time.monotonic() + self.timeout
         chunks = queue.Queue()
         try:
             self._ensure_started()
             self._inspector, self._inspections, self._limit_hit = inspector, 0, False
-            prompt = "CURRENT DEBUGGER SNAPSHOT:\n" + context + "\nQUESTION:\n" + question
             asyncio.run_coroutine_threadsafe(self._ask_async(prompt, chunks), self._loop)
             while True:
                 try:
@@ -155,9 +155,9 @@ class ClaudeBackend:
             if self._inspections > MAX_INSPECTIONS or self._inspector is None:
                 self._limit_hit = True
                 return {"content": [{"type": "text", "text": "Inspection limit reached."}], "is_error": True}
-            result = self._inspector(name, arguments)
-            return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=True)}],
-                    "is_error": "error" in result}
+            text, failed = tool_response(self._inspector(name, arguments))
+            return {"content": [{"type": "text", "text": text}],
+                    "is_error": failed}
 
         return self._sdk.tool(name, spec["description"], spec["inputSchema"])(handler)
 

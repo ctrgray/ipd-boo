@@ -6,6 +6,8 @@ engine behind ipdb and either the installed `codex` executable (your existing
 Codex login) or the Claude Agent SDK (your existing Claude login). It does not
 install ChatDBG, copy credentials, or require an API key.
 
+See [installation and first run](../README.md#quick-start) for dependencies and skill registration.
+
 ## Launch
 
 Invoke the skill alongside your scenario, for example:
@@ -327,7 +329,7 @@ override for one session. `IPD_BOO_BACKEND` sets a default for any launch. With
 `auto` (the default when you launch the debugger directly), Codex is used when its CLI is
 installed, otherwise Claude when the Agent SDK is installed.
 
-The Claude backend is optional: `pip install -r requirements.txt` (or just
+The Claude backend is optional: `python -m pip install -r requirements-claude.txt` (or just
 `pip install claude-agent-sdk`) in the Python environment you launch from. The package bundles the Claude Code runtime and uses
 your existing Claude login (or `ANTHROPIC_API_KEY`). It runs the same two bounded,
 read-only inspection tools in-process, with every built-in Claude Code tool off
@@ -383,11 +385,11 @@ still refused, and every other call, operator, or `.loc` lookup is disabled.
 
 ## Context and access
 
-Each question includes the entry script by default, plus nearby source, stack
+Each question or todo summary includes the entry script by default, plus nearby source, stack
 locations, and bounded summaries of the selected frame's locals. This lets the
 agent see the example's setup and function call after you step into another
 module. The entry script is captured from the source read at debugger launch;
-later edits are not reflected. Small examples are included in full. Larger files
+later edits are not reflected. Small examples are screened before sharing. Larger files
 are shared as a prefix marked `truncated`, within an 8,000-character serialized
 budget (at most half the snapshot budget). This attachment stays available in
 post-mortem inspection and after `chat-clear`. Use `show-context` to preview it.
@@ -405,8 +407,7 @@ launch are not reflected until you restart. It has a separate 4,000-character
 serialized budget (including metadata and JSON escaping), with `truncated` and
 `total_characters` fields; it does not reduce the existing 16,000-character live
 snapshot budget. No model request or additional file read is made while stepping.
-Questions and todo requests send the briefing to the selected agent. It is shared
-as written, without secret redaction; leave credentials and runtime data out.
+Questions and todo requests send the briefing to the selected agent. Leave credentials and runtime data out even with screening enabled.
 Use `show-briefing` to display just that captured briefing as readable text, including
 its source path and any truncation notice. It does not step or contact Codex.
 
@@ -424,10 +425,28 @@ subsequent tool results. Large outputs and collections are truncated and marked;
 omitted values are not known to the model. Use `p`/`pp` yourself for unsupported
 inspection or any evaluation you want to control directly.
 
-Names resembling credentials are redacted in local summaries. This is a
-convenience, not comprehensive secret detection: source and ordinary string
-values can contain sensitive material. Use `show-context` to review the snapshot.
-Questions and todo requests send it through your selected account.
+### What redaction covers
+
+Use `show-context all` to check the initial snapshot. It excludes your question or todo request and
+any later tool reads. Only `ask QUESTION` and `todo CHANGE` start model turns. For local debugging,
+stick to stepping, source display and `p` or `pp`. Those commands can show unmasked values to anyone watching.
+
+The [local filter](walkthrough_privacy.py) checks names such as password, token, secret, API key and
+authorization before showing values. It checks mapping entries and table columns and refuses positional
+reads that would discard protected labels. It also looks for common credential assignments, recognizable
+provider keys, GitHub tokens, AWS access key IDs, bearer tokens, JWT-shaped text, private key blocks
+and passwords in connection URLs. It screens source, briefings, summaries, requests and follow-up results
+before transmission. It does not look up or verify credentials.
+
+This is best effort. Unusual formats, indirect assignments, aliases and fragments can escape detection.
+Ordinary customer names, business metrics, filenames and proprietary code can be shared. A match can
+also hide harmless data. Large fields over one million characters are withheld. Local todo files retain
+the original request and source statement plus any summary under `.scratch/<walkthrough>/todos/`.
+The three-walkthrough retention rule applies. Keep secrets out of notes and review files before sharing.
+
+Dictionary views and column names are paged. Inspect the reported total, omissions and next offset.
+A page can stop early if an item exceeds the response budget. Narrow the selection in that case.
+
 Questions can reference earlier answers, but each new snapshot supersedes old
 state. `chat-clear` discards this tool's conversation, not service-side records.
 

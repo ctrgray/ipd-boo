@@ -69,6 +69,7 @@ def main():
             answer = f"Synthetic answer {turn}: "
             if "QUESTION:\nslow" in text:
                 # Wait on input rather than sleeping; cancellation closes the process.
+                notify("item/agentMessage/delta", turn_id, itemId="answer", delta="Waiting for cancellation")
                 continue
             snapshot = text.split("CURRENT DEBUGGER SNAPSHOT:\n", 1)[1].split("\nQUESTION:\n", 1)[0]
             payload = json.loads(snapshot)
