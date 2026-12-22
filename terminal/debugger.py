@@ -32,10 +32,11 @@ from claude_backend import DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL, ClaudeBackend
 from codex_backend import DEFAULT_MODEL, BackendError, CodexBackend
 from live_inspection import LiveInspector
 from presentation import LocalChanges, TerminalStyle, TerminalText
+from walkthrough_todos import RunTodos, managed_folder
 from walkthrough_context import project_briefing, script_context, snapshot
 
 
-SHORTCUTS = "n next | s into | r return | c continue | l . location | ask QUESTION | h help | q quit"
+SHORTCUTS = "n next | s into | r return | l . location | unt LINE | ask QUESTION | todo CHANGE | h help | q quit"
 HEADER = (
     ("     .-.", "", "agent"),
     ("    (o o)    ", "IPD-BOO", "pending"),
@@ -59,6 +60,7 @@ def main(argv=None):
     starting_point = parser.add_mutually_exclusive_group()
     starting_point.add_argument("--start-at", metavar="MARKER", help="Run setup, then stop before the statement following a standalone # MARKER comment.")
     starting_point.add_argument("--break-at", type=int, metavar="LINE", help="Stop before an executable line in the target script, without editing it.")
+    parser.add_argument("--walkthrough-dir", type=managed_folder, help="Managed scratch folder for this launch.")
     parser.add_argument("--project-context", metavar="PATH", help="Attach a UTF-8 Markdown project briefing to questions (read once at launch).")
     parser.add_argument("--timeout", type=float, default=120, help="Question timeout in seconds (default: 120).")
     parser.add_argument("--codex-command", default="codex app-server --listen stdio://", help="App-server command, split as arguments without a shell.")
@@ -82,6 +84,16 @@ def main(argv=None):
         except (OSError, UnicodeError) as error:
             parser.error("Cannot read project context: " + str(error))
 
+    # Older launchers identify their managed folder via the briefing or driver.
+    folder = options.walkthrough_dir
+    if folder is None:
+        for candidate in ([briefing_path.parent, script.parent] if briefing else [script.parent]):
+            if (candidate / ".walkthrough").is_file():
+                try:
+                    folder = managed_folder(candidate)
+                except ValueError:
+                    continue
+                break
     # Read and compile before changing argv or entering the interactive debugger.
     try:
         source = script.read_bytes()
@@ -115,7 +127,7 @@ def main(argv=None):
     try:
         with _StartupLoading(script) as loading, WalkthroughPdb(
             backend=backend, backend_label=label,
-            entry_script=script_context(script, source),
+            entry_script=script_context(script, source), todos=RunTodos(folder, script, Path.cwd()),
             project_context=briefing, startup_loading=loading, check_debugger_skip=options.check_debugger_skip,
         ) as debugger:
             sys.modules["__main__"] = module
@@ -166,7 +178,7 @@ def _executable_lines(code):
     return lines
 
 
-HYPHENATED = {"chat-clear": "chat_clear", "show-context": "show_context", "show-briefing": "show_briefing"}
+HYPHENATED = {"show-todos": "todos", "chat-clear": "chat_clear", "show-context": "show_context", "show-briefing": "show_briefing"}
 CONTEXT_SECTIONS = ("location", "source", "stack", "locals", "script", "briefing")
 
 
@@ -222,7 +234,9 @@ class WalkthroughPdb(TerminalPdb):
     """Keep ordinary ipdb interaction local; add explicit question commands."""
 
     def __init__(self, *, backend=None, backend_label="Codex", model=None, timeout=120, command=None, entry_script=None,
-                 project_context=None, startup_loading=None, check_debugger_skip=False, **kwargs):
+                 project_context=None, todos=None, startup_loading=None, check_debugger_skip=False, **kwargs):
+        self.todos = todos if todos is not None else RunTodos(None, "<programmatic>", Path.cwd())
+        self._confirm_clear = False
         self._startup_loading = startup_loading
         self._backend_label = backend_label
         self._codex_backend = backend if backend is not None else CodexBackend(command=command, model=model, timeout=timeout)
@@ -309,6 +323,76 @@ class WalkthroughPdb(TerminalPdb):
         finally:
             self.message("")
 
+    def _todo_message(self, text, number=None):
+        prefix = "" if number is None else self._style.paint(f"#{number} ", "todo", bold=True)
+        self.message(prefix + self._styled(_terminal_text(text), "todo"))
+
+    def do_todos(self, arg):
+        """todos: list the changes recorded during this run."""
+        self.lastcmd = ""
+        if arg.strip():
+            self.error("Usage: todos")
+        elif not self.todos.items:
+            self._todo_message("No todos in this run.")
+        else:
+            for item in self.todos.items.values():
+                self._todo_message(f"{item.request} ({item.location})", item.number)
+                if item.description:
+                    self._todo_message("   " + item.description)
+
+    def do_todo(self, arg):
+        """todo CHANGE: save a request and ask for a summary. Also: todo remove N, todo clear."""
+        self.lastcmd = ""
+        request = arg.strip()
+        if not request:
+            self.error("Usage: todo CHANGE | todo remove N | todo clear | todos")
+            return
+        try:
+            remove = re.fullmatch(r"remove\s+#?([0-9]+)", request)
+            if remove:
+                number = int(remove[1])
+                self.todos.remove(number)
+                self._todo_message("Removed.", number)
+                return
+            if request in ("clear", "clear yes"):
+                if not self.todos.items:
+                    self._todo_message("No todos in this run.")
+                elif request == "clear yes" and self._confirm_clear:
+                    self.todos.clear()
+                    self._confirm_clear = False
+                    self._todo_message("Cleared this run's todos.")
+                else:
+                    self._confirm_clear = True
+                    self._todo_message("Type 'todo clear yes' next to clear this run's todos.")
+                return
+            item = self.todos.add(request, self.curframe, self.curframe.f_lineno)
+        except (ValueError, OSError) as error:
+            self.error(f"Could not update todos: {error}")
+            return
+
+        self._todo_message(f"Saved at {item.location}. Summarizing (Ctrl-C cancels)...", item.number)
+        prompt = (
+            "Write one short, actionable sentence describing this requested change for a developer "
+            "to implement later. Use the selected frame to resolve references. Preserve intent, "
+            "omit runtime values and secrets, and avoid inventing requirements or claiming edits. "
+            "Return only the description in plain text.\nRequest: " + request
+        )
+        try:
+            context = snapshot(self.curframe, self.phase, entry_script=self.entry_script,
+                               project_context=self.project_context)
+            chunks = self._codex_backend.ask(prompt, context, inspector=LiveInspector(self.curframe))
+            description = " ".join(_terminal_text("".join(chunks)).split())
+            if not description:
+                raise BackendError("Empty response")
+            self.todos.describe(item, description)
+            self._todo_message(description)
+        except KeyboardInterrupt:
+            self._codex_backend.close()
+            self._todo_message("Summary cancelled. Request saved.", item.number)
+        except Exception as error:
+            self._codex_backend.close()
+            self.error(f"Request saved. Summary unavailable ({type(error).__name__}).")
+
     def do_context(self, arg):
         """context N: set the number of source lines shown around a stop (IPython's own command)."""
         # A variable named context is more likely what was meant than IPython's setting.
@@ -360,8 +444,10 @@ class WalkthroughPdb(TerminalPdb):
         self.message(self._styled("*** " + _terminal_text(str(text)), "error"))
 
     def precmd(self, line):
-        # Questions are prose: preserve '?' and ';;' instead of IPython help or pdb chaining.
-        if line.lstrip().startswith("ask "):
+        # Questions and todo requests are prose: preserve '?' and ';;' instead of IPython help or pdb chaining.
+        if line.strip() != "todo clear yes":
+            self._confirm_clear = False
+        if re.match(r"(?:ask|todo|todos)\s", line.lstrip()):
             return line.lstrip()
         # cmd.Cmd command names cannot contain a hyphen; hyphenated names also cannot
         # collide with a variable in the program being debugged.
@@ -370,18 +456,16 @@ class WalkthroughPdb(TerminalPdb):
             line = HYPHENATED[words[0]] + line.strip()[len(words[0]):]
         elif len(words) == 2 and words[0] == "help" and words[1] in HYPHENATED:
             line = "help " + HYPHENATED[words[1]]
-        elif self._ask_is_a_variable(line):
-            self.message(self._styled("(ask is also a variable here, so showing it; type ask QUESTION to ask.)", "agent"))
-            line = "p " + line.strip()
+        elif match := re.match(r"(ask|todos?)(?:$|[^\s\w])", line.strip()):
+            name = match[1]
+            frame = self.curframe
+            if frame is not None and (name in frame.f_locals or name in frame.f_globals):
+                if name == "ask":
+                    self.message(self._styled("(ask is also a variable here, so showing it; type ask QUESTION to ask.)", "agent"))
+                elif name == "todos":
+                    self._todo_message("Showing the variable. Type show-todos for the checklist.")
+                line = "p " + line.strip()
         return super().precmd(line)
-
-    def _ask_is_a_variable(self, line):
-        # "ask" alone or "ask.x" / "ask[0]" reads like the variable, not a question.
-        stripped = line.strip()
-        if not (stripped == "ask" or re.match(r"ask[^\s\w]", stripped)):
-            return False
-        frame = self.curframe
-        return frame is not None and ("ask" in frame.f_locals or "ask" in frame.f_globals)
 
     def print_stack_entry(self, frame_lineno, *args, **kwargs):
         self.message("\n" + self._styled(SHORTCUTS, "shortcuts"))
@@ -479,6 +563,10 @@ class WalkthroughPdb(TerminalPdb):
     def __exit__(self, *exc_info):
         self._codex_backend.close()
         self.thread_executor.shutdown(wait=False)
+        if self.todos.items:
+            count = len(self.todos.items)
+            self._todo_message(f"{count} todo{'s' if count != 1 else ''} recorded in {self.todos.path}")
+            self._todo_message('Return to the original chat and say “Apply the walkthrough todos.”')
         self._line_stops.clear()
         self._previous_lines.clear()
         self._active_stop = None
@@ -660,6 +748,8 @@ def _print_intro(model, label="Codex", *, check_debugger_skip=False):
         ),
         (
             ("ask QUESTION", "Ask about this stop"),
+            ("todo CHANGE", "Save a change with an agent summary"),
+            ("todos", "List changes for this run"),
             ("show-context", "Outline what the agent sees"),
             ("show-briefing", "Show the saved project briefing"),
             ("Ctrl-C", "Cancel a question"),

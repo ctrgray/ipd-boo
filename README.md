@@ -25,13 +25,14 @@ ipd-boo is built around three constraints:
 2. **Read-only.** The agent sends *path strings* such as `records[0]["value"]` or `df.iloc[2]`. Our code parses them and performs an allow-list of reads. No model-written Python is evaluated, there are no calls or operators, and dunder and credential-like names are hidden.
 3. **No API key.** `ask` goes through the Codex or Claude login you already use, via the installed `codex app-server` or the Claude Agent SDK. ipd-boo doesn't copy, store or read credentials.
 
-You stay in control: stepping, breakpoints and inspection run locally in your terminal. A model is contacted only when you type `ask`.
+You stay in control: stepping, breakpoints and inspection run locally in your terminal. A model is contacted when you type `ask QUESTION` or `todo CHANGE`.
 
 ## What it does
 
 ![Stepping, then seeing what the agent can see](docs/screenshot-inspect.png)
 
 - **A normal debugger.** IPython's debugger engine: `n`, `s`, `r`, `c`, breakpoints, stack, syntax-highlighted source, and Tab completion. Teal lines summarize what changed since the last stop.
+- **`todo CHANGE`.** Record a change at the selected frame. The agent adds a short description in sky blue. Type `todos` to review this run, then tell the original chat “Apply the walkthrough todos.” The checklist expires with the walkthrough.
 - **`ask QUESTION`.** The agent gets your current location, source, stack, locals, the script and a project briefing, and can make more read-only reads while it answers.
 - **`show-context [SECTION]`.** Outlines exactly what the agent sees. Open one section (`locals`, `stack`, `source`, `script`, `briefing`) or `all` for the full JSON. Nothing is hidden from you.
 - **`show-briefing`.** Shows the project briefing, a short note about what the code is for. The agent writes it when it prepares a walkthrough.
@@ -68,7 +69,7 @@ Small enough to check, with a short trust surface.
 | How do the backends talk to the agent? | [terminal/codex_backend.py](terminal/codex_backend.py), [terminal/claude_backend.py](terminal/claude_backend.py) |
 | Is it tested? | `python -m unittest discover -s terminal/tests` from this folder (NumPy and pandas tests skip when those aren't installed) |
 
-What it does *not* promise: a questioned agent can still read any value you can reach through allowed paths, and that goes to your Codex or Claude account only when you type `ask`. Don't ask about secrets that sit in your locals.
+What it does *not* promise: a questioned agent can still read any value you can reach through allowed paths, and that goes to your Codex or Claude account when you type `ask QUESTION` or `todo CHANGE`. Don't ask about secrets that sit in your locals.
 
 ## How it compares
 
@@ -76,7 +77,7 @@ Checked in December 2026 by reading each project's README, `pyproject.toml` and,
 
 | Project | Needs its own API key | Uses your Claude/Codex login | Agent can run arbitrary code | Footprint | License · stars |
 |---|---|---|---|---|---|
-| **ipd-boo** | **No** | **Yes** (Codex app-server or Claude Agent SDK) | **No**: allow-listed reads only | 7 Python files, about 2,100 lines; IPython, plus `claude-agent-sdk` for Claude | MIT |
+| **ipd-boo** | **No** | **Yes** (Codex app-server or Claude Agent SDK) | **No**: allow-listed reads only | 8 Python files, IPython, plus `claude-agent-sdk` for Claude | MIT |
 | [ChatDBG](https://github.com/plasma-umass/ChatDBG) | **Yes**: `OPENAI_API_KEY` (via litellm; default `gpt-4o`) | No: none documented | **Partly**: `debug` sends pdb commands and `info` runs `eval` on model text; v0.7.0 notes say "safe by default", with `--unsafe` to lift it (sandbox not read) | 12 runtime dependencies including a pinned `litellm`; Python 3.11+; pdb, lldb and gdb | Apache-2.0 · 1.1k |
 | [llm-debug](https://github.com/arthursw/llm-debug) | **Yes** by default (OpenAI, Anthropic, others); local Ollama needs none | No: none documented | **Yes**: runs model code blocks with `exec` after a y/n prompt | 1 module, about 480 lines; one dependency (`openai`) | MIT · 2 |
 | [mcp-pdb](https://github.com/samefarrar/mcp-pdb) | No (the MCP client supplies the model) | Yes, through your agent | **Yes**: `send_pdb_command`, `examine_variable`; no allow-list. The README says "trusted environments only" | 3 files, about 1,400 lines; `mcp`, `remote-pdb` | MIT · 55 |
@@ -93,6 +94,6 @@ Checked in December 2026 by reading each project's README, `pyproject.toml` and,
 
 ## Notes
 
-- Questions include your code and current values and are sent through your existing Codex or Claude account, only on `ask`.
+- Questions include your code and current values and are sent through your existing Codex or Claude account, on `ask` and `todo CHANGE`.
 - Provider terms for using a signed-in subscription from other tools vary and change. This uses each provider's own CLI or official SDK on your machine; read the terms before sharing it widely.
 - Everything the tool generates lives in the git-ignored `scratch/` folder, where the three most recent walkthroughs are kept. Shipped files stay free of project-specific content.

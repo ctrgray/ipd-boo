@@ -8,6 +8,7 @@ from walkthrough_context import _named_summary
 PALETTE = {
     "history": ("6B7280", 244, "2"),
     "pending": ("FBBF24", 214, "1"),
+    "todo": ("7DD3FC", 117, ""),
     "agent": ("A78BFA", 141, ""),
     "locals": ("5EEAD4", 80, ""),
     "error": ("F87171", 203, ""),

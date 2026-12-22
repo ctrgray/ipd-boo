@@ -210,7 +210,7 @@ class TerminalTests(unittest.TestCase):
             self.assertRegex(source_row(terminal.raw_output, "value = 1"), r"^\x1b\[1;38;5;214m.*▶.*value = 1\x1b\[0m$")
             self.assertNotIn("\x1b[2;38;5;244m", source_row(terminal.raw_output, "value += 1"))
             self.assertIn(f"\x1b[32m{target}:2\x1b[0m\n", terminal.raw_output)
-            for hint in ("Enter", "l . / ll", "l . location", "w / u / d", "h COMMAND", "show-context", "show-briefing"):
+            for hint in ("Enter", "l . / ll", "r return | l . location | unt LINE | ask QUESTION | todo CHANGE", "w / u / d", "h COMMAND", "show-context", "show-briefing"):
                 self.assertIn(hint, terminal.startup)
             self.assertRegex(terminal.raw_output, r"\x1b\[34mshow-briefing\s+\x1b\[0m")
             self.assertNotIn("p / pp EXPR", terminal.startup)
@@ -719,6 +719,54 @@ class TerminalTests(unittest.TestCase):
             terminal.send("q")
             terminal.finish()
             self.assertEqual(terminal.process.returncode, 1)
+
+    def test_todo_runs_and_colors(self):
+        scratch = ROOT.parent / "scratch"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            folder = Path(directory)
+            (folder / ".walkthrough").touch()
+            args = ("--walkthrough-dir", directory, "--demo", "--start-at", "DEBUG_START",
+                    *fake_backend_options())
+            for env, color in [({}, "38;5;117"), ({"COLORTERM": "truecolor"}, "38;2;125;211;252"),
+                               ({"NO_COLOR": "1"}, None)]:
+                terminal = self.launch(*args, environment=env)
+                self.assertIn("No todos", terminal.command("todos"))
+                before = selected_frame(terminal.command("show-context all"))
+                response = terminal.raw_command("todo use a helper? ;; c")
+                self.assertIn("Synthetic answer 1", response)
+                if color:
+                    self.assertIn(f"\x1b[1;{color}m#1", response)
+                    self.assertIn(f"\x1b[{color}mSynthetic", response)
+                else:
+                    self.assertNotIn("\x1b[38;", response)
+                self.assertNotIn("Saved at", terminal.command(""))
+                self.assertIn("use a helper? ;; c", terminal.command("todos"))
+                self.assertEqual(before, selected_frame(terminal.command("show-context all")))
+                terminal.command("!todo = [42]")
+                terminal.command("!todos = 43")
+                self.assertIn("[42]", terminal.command("todo"))
+                self.assertIn("42", terminal.command("todo[0]"))
+                self.assertIn("43", terminal.command("todos"))
+                self.assertIn("use a helper", terminal.command("show-todos"))
+                terminal.command("todo second")
+                terminal.command("!del todo, todos")
+                terminal.command("todo remove 1")
+                self.assertNotIn("use a helper", terminal.command("todos"))
+                terminal.command("todo clear")
+                self.assertIn("second", terminal.command("todos"))
+                terminal.command("todo clear")
+                terminal.command("todo clear yes")
+                self.assertIn("No todos", terminal.command("todos"))
+                terminal.command("todo keep this")
+                terminal.send("q")
+                self.assertIn("Apply the walkthrough todos", terminal.finish())
+            notes = list((folder / "todos").glob("*.md"))
+            self.assertEqual(len(notes), 3)
+            for note in notes:
+                self.assertIn("**#3**", note.read_text())
+                self.assertIn("in main", note.read_text())
+                self.assertNotIn("second", note.read_text())
 
     def test_marked_demo_stops_after_setup(self):
         terminal = self.launch("--demo", "--start-at", "DEBUG_START")

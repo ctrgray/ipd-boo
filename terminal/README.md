@@ -1,6 +1,6 @@
 # ipd-boo
 
-A local IPython debugger with an explicit `ask` command. All its source, tests,
+A local IPython debugger with explicit `ask` and `todo` commands. All its source, tests,
 and examples are contained in this skill folder. It uses the IPython debugger
 engine behind ipdb and either the installed `codex` executable (your existing
 Codex login) or the Claude Agent SDK (your existing Claude login). It does not
@@ -59,7 +59,7 @@ including project-specific code and briefings. Omit `scratch/` when copying the
 skill to share it with someone else.
 
 Retention keeps **three complete walkthrough directories**, each containing its
-launcher, briefing, and optional generated driver. Counting individual files
+launcher, briefing, optional driver and any per-run checklists. Counting individual files
 would split those working sets. Each new or prepared walkthrough automatically
 **deletes** older managed directories; there is no hidden archive and no pin
 exception. Even unfinished directories allocated by the helper count toward the
@@ -70,7 +70,7 @@ This bounds the number of walkthroughs, not their byte size. Keep demo inputs
 small and in memory; avoid writing large datasets or unbounded logs to scratch.
 Save anything worth keeping outside managed scratch before creating more
 walkthroughs. Finish using older sessions before they are evicted, since their
-source and briefing files may disappear. Original project source is never
+source, briefing and todo files may disappear. Original project source is never
 deleted by retention. Programs being debugged still run in their expected project
 directory and can perform their normal reads and writes. Installed Python,
 IPython, and Codex retain their own environments, configuration, and account state.
@@ -193,12 +193,31 @@ with WalkthroughPdb(project_context="Project purpose and relevant design choices
 `walkthrough_context.project_briefing(filename, text)`. It is optional; existing
 launch commands and programmatic calls continue to work without it.
 
+## Save a change for later
+
+Type `todo handle empty inputs here` at any stop. The debugger saves your words,
+the selected file, function, line, statement and time before requesting a brief
+description from the same read-only agent used by `ask`. Ctrl-C during the
+summary leaves the request saved and the program paused. The checklist stores
+the request and source line alongside the summary. Keep secrets out of notes.
+
+Type `todos` to review this run. Use `show-todos` if a variable shares that name. On exit the debugger prints the checklist path.
+In the original chat, say **“Apply the walkthrough todos”**, **“Apply items 1
+and 3”**, or **“Let's discuss item 2.”** The chat agent can edit the project,
+test the changes and check off completed items. The debugger never applies edits.
+
+Each invocation of `run.sh` gets its own timestamped Markdown file under
+`scratch/<walkthrough>/todos/` on the first request. A bare debugger launch
+without a managed folder allocates a walkthrough on the first todo, which
+triggers normal retention. Only the three most recent walkthrough folders
+are kept. Their checklists expire with them, including pending changes.
+
 ## At a stop
 
 | Command | Action |
 | --- | --- |
 | `n`, `s`, `c`, `r` | Next statement, step into, continue, run to return |
-| Enter | Repeat the last command; `ask` and `chat-clear` do not repeat |
+| Enter | Repeat the last command; `ask`, `todo`, `todos` and `chat-clear` do not repeat |
 | `expression` (for example, `items[0]`) | Inspect current objects |
 | `l .`, `ll` | Show the current location, or the whole current function, without stepping |
 | `b filename:line`, `w`, `u`, `d` | Breakpoint, stack, older/newer frame |
@@ -208,6 +227,10 @@ launch commands and programmatic calls continue to work without it.
 | `show-context [SECTION]` | Outline the snapshot shared with questions, or read one section (`location`, `source`, `stack`, `locals`, `script`, `briefing`); `show-context all` prints the full JSON |
 | `show-briefing` | Show only the saved project briefing shared with questions |
 | `ask Why is subtotal 5?` | Ask about current source and state |
+| `todo replace this loop with a vectorized calculation` | Save a change and request an agent summary |
+| `todos` | List this run's requests and summaries locally |
+| `todo remove 2` | Delete item 2 locally, preserving other item numbers |
+| `todo clear` | Clear this run after confirming with `todo clear yes` at the next prompt |
 | `chat-clear` | Discard question history; keep the target paused |
 | `q` | Quit without automatically rerunning the script |
 
@@ -252,6 +275,7 @@ statement when available); no function-key bindings are installed.
 | Source above the current line, plus the previous stopped statement | `#6B7280` | 244 | Dim slate gray |
 | Pending statement or function entry, with `▶` | `#FBBF24` | 214 | Bold amber |
 | Agent status and replies | `#A78BFA` | 141 | Violet |
+| Todo confirmations, summaries, lists and exit reminder | `#7DD3FC` | 117 | Sky blue, bold item numbers |
 | Variable changes | `#5EEAD4` | 80 | Soft teal |
 | Debugger errors and uncaught tracebacks | `#F87171` | 203 | Coral red |
 
@@ -277,8 +301,8 @@ copy entire arrays or dataframes, invoke custom equality/representation methods,
 or promise to detect mutations outside the preview. Use `p`/`pp` or explicit
 inspection when you need more detail.
 
-Ordinary debugger operations are local and need no model. The first `ask` starts
-one Codex app-server; later questions reuse its process and ephemeral conversation.
+Ordinary debugger operations are local and need no model. The first `ask` or `todo CHANGE` starts
+the selected backend. Both share its ephemeral conversation.
 Questions default to a fast model at low effort, streamed output, and short,
 conversational answers: **`gpt-6-luna`** on Codex or **`claude-haiku-5-5`** on
 Claude. These defaults are independent of your general model settings. Use
@@ -287,7 +311,7 @@ use `WalkthroughPdb(backend=...)`.
 
 ### Choosing the agent (`--backend`)
 
-`--backend codex|claude|auto` picks who answers `ask`. A launcher made by
+`--backend codex|claude|auto` picks who answers questions and summarizes todos. A launcher made by
 `scripts/walkthroughs.py prepare` bakes in the agent that prepared it (Claude
 Code gives `claude`, Codex gives `codex`); pass `--backend` to `run.sh` to
 override for one session. `IPD_BOO_BACKEND` sets a default for any launch. With
@@ -372,7 +396,7 @@ launch are not reflected until you restart. It has a separate 4,000-character
 serialized budget (including metadata and JSON escaping), with `truncated` and
 `total_characters` fields; it does not reduce the existing 16,000-character live
 snapshot budget. No model request or additional file read is made while stepping.
-Only `ask` sends the briefing through your existing Codex account. It is shared
+Questions and todo requests send the briefing to the selected agent. It is shared
 as written, without secret redaction; leave credentials and runtime data out.
 Use `show-briefing` to display just that captured briefing as readable text, including
 its source path and any truncation notice. It does not step or contact Codex.
@@ -385,7 +409,7 @@ variable named `ask` or `context` is shown when you type it alone, and `ask
 QUESTION` still asks.
 
 The initial snapshot uses small array/dataframe previews and type names for
-unknown objects. During `ask`, the agent can request additional live reads using
+unknown objects. During questions and todo summaries, the agent can request additional live reads using
 the inspection tools above. `show-context` previews the initial snapshot, not these
 subsequent tool results. Large outputs and collections are truncated and marked;
 omitted values are not known to the model. Use `p`/`pp` yourself for unsupported
@@ -394,7 +418,7 @@ inspection or any evaluation you want to control directly.
 Names resembling credentials are redacted in local summaries. This is a
 convenience, not comprehensive secret detection: source and ordinary string
 values can contain sensitive material. Use `show-context` to review the snapshot.
-Only `ask` sends it, under your existing Codex account's data-handling settings.
+Questions and todo requests send it through your selected account.
 Questions can reference earlier answers, but each new snapshot supersedes old
 state. `chat-clear` discards this tool's conversation, not service-side records.
 

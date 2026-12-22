@@ -50,6 +50,8 @@ class WalkthroughTests(unittest.TestCase):
         (examples[0] / ".pin").touch()
         (examples[0] / "nested").mkdir()
         (examples[0] / "nested" / "data.txt").write_text("temporary data")
+        (examples[0] / "todos").mkdir()
+        (examples[0] / "todos" / "run.md").write_text("- [ ] pending")
         deleted = prune_walkthroughs()
         self.assertEqual(set(deleted), set(examples[:2]))
         self.assertEqual(set(self.scratch.iterdir()), set(examples[2:]))
@@ -179,6 +181,8 @@ class WalkthroughTests(unittest.TestCase):
         self.assertEqual(Path(handoff["argv"][1]).resolve(), relocated / "terminal" / "debugger.py")
         self.assertEqual(handoff["argv"][2:6], ["--model", "synthetic-model", "--start-at", "DEBUG_START"])
         self.assertEqual(handoff["argv"][-2:], ["--check-debugger-skip", str(folder / driver.name)])
+        folder_index = handoff["argv"].index("--walkthrough-dir")
+        self.assertEqual(handoff["argv"][folder_index + 1], str(folder))
         context_index = handoff["argv"].index("--project-context")
         self.assertEqual(handoff["argv"][context_index + 1], str(folder / "project_context.md"))
 

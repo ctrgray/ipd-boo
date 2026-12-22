@@ -121,6 +121,7 @@ def write_launcher(
         command.extend(["--start-at", "DEBUG_START"])
     elif break_at is not None:
         command.extend(["--break-at", str(break_at)])
+    command.extend(["--walkthrough-dir", '"$WALKTHROUGH_DIR"'])
     if (folder / "project_context.md").is_file():
         command.extend(["--project-context", '"$WALKTHROUGH_DIR"/project_context.md'])
     # Forward launch-time debugger options before the target and its stored arguments.
