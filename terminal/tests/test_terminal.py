@@ -28,7 +28,11 @@ class TerminalTests(unittest.TestCase):
     def launch(self, *arguments, timeout=12, environment=None):
         terminal = Terminal(arguments, timeout, environment)
         self.addCleanup(terminal.close)
-        terminal.startup = terminal.until_prompt()
+        terminal.startup = ""
+        if (environment or {}).get("TERM") != "dumb":
+            terminal.startup = terminal.until("Press any key to begin.")
+            os.write(terminal.master, b" ")
+        terminal.startup += terminal.until_prompt()
         return terminal
 
     def test_debugger_skip_default_and_launch_toggle_change_stepping(self):
@@ -51,7 +55,7 @@ class TerminalTests(unittest.TestCase):
                 with self.subTest(flags=flags):
                     terminal = self.launch(*flags, "--start-at", "DEBUG_START", str(target),
                                            environment={"NO_COLOR": "1"})
-                    self.assertIn("--no-check-debugger-skip" if skipping else "--check-debugger-skip", terminal.startup)
+                    self.assertIn("skip checks on" if skipping else "skip checks off", terminal.startup)
                     # Instance settings must not mutate IPython's shared defaults.
                     upstream = terminal.command(
                         "p __import__('IPython.core.debugger', fromlist=['Pdb']).Pdb.default_predicates['debuggerskip']"
@@ -196,6 +200,27 @@ class TerminalTests(unittest.TestCase):
             terminal.send("q")
             terminal.finish()
 
+    def test_intro_consumes_key_and_erases_only_prompt_before_running(self):
+        for key in (b"q", b"\x1b[A"):
+            terminal = Terminal(("--demo", "--start-at", "DEBUG_START"), 12)
+            self.addCleanup(terminal.close)
+            terminal.until("Press any key to begin.  ")
+            if key == b"\x1b[A":
+                terminal.until("\b\b\b.. \b\b\b...\b\b\b.  ")
+                self.assertEqual(terminal.raw_output.count("Press any key"), 1)
+            self.assertNotIn("ipdb>", terminal.raw_output)
+            os.write(terminal.master, key)
+            terminal.until_prompt()
+            self.assertNotIn("\x1b[?1049", terminal.raw_output)
+            self.assertNotIn("\x1b[2J", terminal.raw_output)
+            self.assertEqual(terminal.raw_output.count("IPD-BOO"), 1)
+            prompt = terminal.raw_output.index("Press any key")
+            erased = terminal.raw_output.index("\x1b[2K", prompt)
+            self.assertLess(erased, terminal.raw_output.index("n next"))
+            self.assertIn("alpha", terminal.command("p records"))
+            terminal.send("q")
+            terminal.finish()
+
     def test_header_reminder_and_source_styles_follow_stepping(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
             target = Path(directory) / "example.py"
@@ -204,15 +229,19 @@ class TerminalTests(unittest.TestCase):
             self.assertIn("(o o)", terminal.startup)
             self.assertIn("IPD-BOO", terminal.startup)
             self.assertIn("A ghost in your shell", terminal.startup)
-            self.assertIn("Step through Python. Inspect values.", terminal.startup)
-            self.assertIn("/" * 64, terminal.startup)
+            self.assertIn("Type h for the command cheat sheet", terminal.startup)
+            self.assertIn("Step through Python, inspect live values", terminal.startup)
+            self.assertIn("ask Why is this list empty?", terminal.startup)
+            self.assertIn("todo handle empty lists here", terminal.startup)
+            self.assertNotIn("todo remove 2", terminal.startup)
+            self.assertEqual(terminal.startup.count("/" * 64), 2)
+            self.assertGreater(terminal.startup.rindex("/" * 64), terminal.startup.index("debugger skip checks"))
             self.assertRegex(terminal.raw_output, r"\x1b\[34mn next \|[^\n]+\x1b\[0m")
             self.assertRegex(source_row(terminal.raw_output, "value = 1"), r"^\x1b\[1;38;5;214m.*▶.*value = 1\x1b\[0m$")
             self.assertNotIn("\x1b[2;38;5;244m", source_row(terminal.raw_output, "value += 1"))
             self.assertIn(f"\x1b[32m{target}:2\x1b[0m\n", terminal.raw_output)
-            for hint in ("Enter", "l . / ll", "r return | l . location | unt LINE | ask QUESTION | todo CHANGE", "w / u / d", "h COMMAND", "show-context", "show-briefing"):
-                self.assertIn(hint, terminal.startup)
-            self.assertRegex(terminal.raw_output, r"\x1b\[34mshow-briefing\s+\x1b\[0m")
+            self.assertIn("r return | l . location | unt LINE | ask QUESTION | todo CHANGE", terminal.startup)
+            self.assertNotIn("show-briefing", terminal.startup)
             self.assertNotIn("p / pp EXPR", terminal.startup)
             self.assertNotIn("p/pp inspect", terminal.startup)
 
@@ -400,7 +429,8 @@ class TerminalTests(unittest.TestCase):
                 terminal = self.launch("--demo", "--start-at", "DEBUG_START", environment=environment)
                 # IPython may set the terminal title; NO_COLOR disables SGR styling.
                 self.assertNotRegex(terminal.raw_output, r"\x1b\[[0-9;]*m")
-                self.assertNotIn("\x1b[2K", terminal.raw_output)
+                # Only the interactive start prompt needs a line erase.
+                self.assertEqual(terminal.raw_output.count("\x1b[2K"), int("NO_COLOR" in environment))
                 self.assertIn("▶", terminal.startup)
                 output = terminal.raw_command("n")
                 self.assertNotRegex(output, r"\x1b\[[0-9;]*m")
@@ -720,6 +750,39 @@ class TerminalTests(unittest.TestCase):
             terminal.finish()
             self.assertEqual(terminal.process.returncode, 1)
 
+    def test_help_screen_scroll_and_resume(self):
+        terminal = self.launch("--demo", "--start-at", "DEBUG_START")
+        before = selected_frame(terminal.command("show-context all"))
+        for close_key in (b"q", b"\x1b"):
+            terminal.send("h")
+            first = terminal.until("q / Esc")
+            self.assertIn("NAVIGATION", first)
+            self.assertIn("unt 42", first)
+            os.write(terminal.master, b"\x1b[6~")
+            last = terminal.until("q / Esc")
+            self.assertIn("todo list", last)
+            self.assertIn("todo remove 2", last)
+            os.write(terminal.master, b"G")
+            self.assertIn("h COMMAND", terminal.until("q / Esc"))
+            os.write(terminal.master, close_key)
+            terminal.until_prompt()
+            self.assertEqual(before, selected_frame(terminal.command("show-context all")))
+        self.assertIn("\x1b[?1049l", terminal.raw_output)
+        self.assertIn("todo list", terminal.command("h todo"))
+        self.assertIn("show-briefing", terminal.command("h show-briefing"))
+        self.assertIn("Documented commands", terminal.command("help"))
+        terminal.send("q")
+        terminal.finish()
+
+    def test_dumb_terminal_prints_help_inline(self):
+        terminal = self.launch("--demo", environment={"TERM": "dumb"})
+        output = terminal.raw_command("h")
+        self.assertIn("NAVIGATION", output)
+        self.assertIn("todo remove 2", output)
+        self.assertNotIn("\x1b[?1049", output)
+        terminal.send("q")
+        terminal.finish()
+
     def test_todo_runs_and_colors(self):
         scratch = ROOT.parent / "scratch"
         scratch.mkdir(exist_ok=True)
@@ -731,7 +794,7 @@ class TerminalTests(unittest.TestCase):
             for env, color in [({}, "38;5;117"), ({"COLORTERM": "truecolor"}, "38;2;125;211;252"),
                                ({"NO_COLOR": "1"}, None)]:
                 terminal = self.launch(*args, environment=env)
-                self.assertIn("No todos", terminal.command("todos"))
+                self.assertIn("No todos", terminal.command("todo list"))
                 before = selected_frame(terminal.command("show-context all"))
                 response = terminal.raw_command("todo use a helper? ;; c")
                 self.assertIn("Synthetic answer 1", response)
@@ -741,7 +804,7 @@ class TerminalTests(unittest.TestCase):
                 else:
                     self.assertNotIn("\x1b[38;", response)
                 self.assertNotIn("Saved at", terminal.command(""))
-                self.assertIn("use a helper? ;; c", terminal.command("todos"))
+                self.assertIn("use a helper? ;; c", terminal.command("todo list"))
                 self.assertEqual(before, selected_frame(terminal.command("show-context all")))
                 terminal.command("!todo = [42]")
                 terminal.command("!todos = 43")
@@ -752,19 +815,19 @@ class TerminalTests(unittest.TestCase):
                 terminal.command("todo second")
                 terminal.command("!del todo, todos")
                 terminal.command("todo remove 1")
-                self.assertNotIn("use a helper", terminal.command("todos"))
+                self.assertNotIn("use a helper", terminal.command("todo list"))
                 terminal.command("todo clear")
-                self.assertIn("second", terminal.command("todos"))
+                self.assertIn("second", terminal.command("todo list"))
                 terminal.command("todo clear")
                 terminal.command("todo clear yes")
-                self.assertIn("No todos", terminal.command("todos"))
+                self.assertIn("No todos", terminal.command("todo list"))
                 terminal.command("todo keep this")
                 terminal.send("q")
                 self.assertIn("Apply the walkthrough todos", terminal.finish())
             notes = list((folder / "todos").glob("*.md"))
             self.assertEqual(len(notes), 3)
             for note in notes:
-                self.assertIn("**#3**", note.read_text())
+                self.assertIn("**#1**", note.read_text())
                 self.assertIn("in main", note.read_text())
                 self.assertNotIn("second", note.read_text())
 

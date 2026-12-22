@@ -1,5 +1,6 @@
 """Terminal styles and bounded local-variable changes, independent of tracing."""
 
+from contextlib import contextmanager
 import os
 
 from walkthrough_context import _named_summary
@@ -14,6 +15,32 @@ PALETTE = {
     "error": ("F87171", 203, ""),
 }
 BASIC_STYLES = {"filename": "32", "shortcuts": "34"}
+
+
+@contextmanager
+def temporary_screen(stdin, stdout, *, inline=False):
+    """Restore input and cursor, erasing just the prompt line in inline mode."""
+    if (os.name != "posix" or os.environ.get("TERM") == "dumb"
+            or not stdin.isatty() or not stdout.isatty()):
+        yield None
+        return
+
+    from prompt_toolkit.input.vt100 import Vt100Input
+    keyboard = Vt100Input(stdin)
+    try:
+        with keyboard.raw_mode():
+            if not inline:
+                stdout.write("\x1b[?1049h\x1b[H\x1b[2J")
+            stdout.write("\x1b[?25l")
+            stdout.flush()
+            yield keyboard
+    finally:
+        if "NO_COLOR" not in os.environ:
+            stdout.write("\x1b[0m")
+        stdout.write("\r\x1b[2K" if inline else "\x1b[?1049l")
+        stdout.write("\x1b[?25h")
+        stdout.flush()
+        keyboard.close()
 
 
 class TerminalStyle:

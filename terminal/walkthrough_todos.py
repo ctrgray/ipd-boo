@@ -53,7 +53,6 @@ class RunTodos:
         self.script = script
         self.project = project
         self.items = {}
-        self.next_number = 1
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.filename = f"{stamp}-{uuid4().hex[:8]}.md"
 
@@ -72,10 +71,9 @@ class RunTodos:
             self.folder = managed_folder(result.stdout.strip())
         filename = frame.f_code.co_filename
         statement = linecache.getline(filename, line).strip()
-        item = Todo(self.next_number, request, filename, frame.f_code.co_name, line,
+        item = Todo(len(self.items) + 1, request, filename, frame.f_code.co_name, line,
                     statement, datetime.now(timezone.utc).isoformat(timespec="seconds"))
         self._save({**self.items, item.number: item})
-        self.next_number += 1
         return item
 
     def describe(self, item, description):
@@ -84,7 +82,8 @@ class RunTodos:
     def remove(self, number):
         if number not in self.items:
             raise ValueError(f"No todo #{number} in this run.")
-        self._save({key: item for key, item in self.items.items() if key != number})
+        remaining = (item for key, item in self.items.items() if key != number)
+        self._save({i: replace(item, number=i) for i, item in enumerate(remaining, start=1)})
 
     def clear(self):
         self._save({})

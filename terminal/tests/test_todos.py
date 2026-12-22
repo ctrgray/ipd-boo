@@ -62,6 +62,20 @@ class TodoTests(unittest.TestCase):
             self.todos.add("expired", sys._getframe(), 1)
         self.assertFalse(self.todos.items)
 
+    def test_removal_closes_gap_and_resets_counter(self):
+        for request in ("first", "middle", "last"):
+            self.todos.add(request, sys._getframe(), 1)
+        self.todos.describe(self.todos.items[3], "Keep this summary")
+        self.todos.remove(2)
+        self.assertEqual(self.todos.items[2].request, "last")
+        self.assertEqual(self.todos.items[2].description, "Keep this summary")
+        self.assertEqual(self.todos.add("next", sys._getframe(), 1).number, 3)
+        text = self.todos.path.read_text()
+        self.assertNotIn("middle", text)
+        self.assertEqual(text.count("**#2**"), 1)
+        self.todos.clear()
+        self.assertEqual(self.todos.add("restart", sys._getframe(), 1).number, 1)
+
     def test_failed_replace_preserves_old_contents(self):
         item = self.todos.add("keep this", sys._getframe(), 1)
         with patch.object(Path, "replace", side_effect=OSError):

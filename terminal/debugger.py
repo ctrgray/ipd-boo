@@ -12,11 +12,11 @@ import linecache
 from pathlib import Path
 import re
 import reprlib
+import select
 import shlex
 import shutil
 import sys
 import threading
-import time
 import traceback
 import tokenize
 import types
@@ -28,10 +28,11 @@ try:
 except ImportError as error:
     raise SystemExit("Use a Python environment with IPython installed (version 8 or newer).") from error
 
+from cheat_sheet import show_reference
 from claude_backend import DEFAULT_MODEL as CLAUDE_DEFAULT_MODEL, ClaudeBackend
 from codex_backend import DEFAULT_MODEL, BackendError, CodexBackend
 from live_inspection import LiveInspector
-from presentation import LocalChanges, TerminalStyle, TerminalText
+from presentation import LocalChanges, TerminalStyle, TerminalText, temporary_screen
 from walkthrough_todos import RunTodos, managed_folder
 from walkthrough_context import project_briefing, script_context, snapshot
 
@@ -123,8 +124,8 @@ def main(argv=None):
     else:
         label, model = "Codex", options.model or DEFAULT_MODEL
         backend = CodexBackend(command=codex_command, model=options.model, timeout=options.timeout)
-    _print_intro(model, label, check_debugger_skip=options.check_debugger_skip)
     try:
+        _print_intro(model, label, check_debugger_skip=options.check_debugger_skip)
         with _StartupLoading(script) as loading, WalkthroughPdb(
             backend=backend, backend_label=label,
             entry_script=script_context(script, source), todos=RunTodos(folder, script, Path.cwd()),
@@ -327,11 +328,18 @@ class WalkthroughPdb(TerminalPdb):
         prefix = "" if number is None else self._style.paint(f"#{number} ", "todo", bold=True)
         self.message(prefix + self._styled(_terminal_text(text), "todo"))
 
-    def do_todos(self, arg):
-        """todos: list the changes recorded during this run."""
+    def do_h(self, arg):
+        """h [COMMAND]: browse the cheat sheet or explain one command."""
         self.lastcmd = ""
         if arg.strip():
-            self.error("Usage: todos")
+            return self.do_help(arg)
+        show_reference(self.stdin, self.stdout, self._style)
+
+    def do_todos(self, arg):
+        """todos: alias for todo list."""
+        self.lastcmd = ""
+        if arg.strip():
+            self.error("Usage: todo list")
         elif not self.todos.items:
             self._todo_message("No todos in this run.")
         else:
@@ -341,11 +349,13 @@ class WalkthroughPdb(TerminalPdb):
                     self._todo_message("   " + item.description)
 
     def do_todo(self, arg):
-        """todo CHANGE: save a request and ask for a summary. Also: todo remove N, todo clear."""
+        """todo CHANGE: save a request and ask for a summary. Also: todo list, todo remove N, todo clear."""
         self.lastcmd = ""
         request = arg.strip()
+        if request == "list":
+            return self.do_todos("")
         if not request:
-            self.error("Usage: todo CHANGE | todo remove N | todo clear | todos")
+            self.error("Usage: todo CHANGE | todo list | todo remove N | todo clear")
             return
         try:
             remove = re.fullmatch(r"remove\s+#?([0-9]+)", request)
@@ -454,7 +464,7 @@ class WalkthroughPdb(TerminalPdb):
         words = line.split(None, 2)
         if words and words[0] in HYPHENATED:
             line = HYPHENATED[words[0]] + line.strip()[len(words[0]):]
-        elif len(words) == 2 and words[0] == "help" and words[1] in HYPHENATED:
+        elif len(words) == 2 and words[0] in ("h", "help") and words[1] in HYPHENATED:
             line = "help " + HYPHENATED[words[1]]
         elif match := re.match(r"(ask|todos?)(?:$|[^\s\w])", line.strip()):
             name = match[1]
@@ -463,7 +473,7 @@ class WalkthroughPdb(TerminalPdb):
                 if name == "ask":
                     self.message(self._styled("(ask is also a variable here, so showing it; type ask QUESTION to ask.)", "agent"))
                 elif name == "todos":
-                    self._todo_message("Showing the variable. Type show-todos for the checklist.")
+                    self._todo_message("Showing the variable. Type todo list for the checklist.")
                 line = "p " + line.strip()
         return super().precmd(line)
 
@@ -731,75 +741,54 @@ class DebuggerArgumentParser(argparse.ArgumentParser):
 def _print_intro(model, label="Codex", *, check_debugger_skip=False):
     # Frame the identity so a new session stands out from terminal history.
     style = TerminalStyle(sys.stdout)
-    lines = ["", style.paint("/" * 64, "agent"), ""]
+    divider = style.paint("/" * 64, "agent")
+    lines = ["", divider, ""]
     for ghost, caption, role in HEADER:
         lines.append(style.paint(ghost, "agent", bold=True) + style.paint(caption, role))
+    skip = "on" if check_debugger_skip else "off"
     lines.extend([
-        "", style.paint("Step through Python. Inspect values. Ask your coding agent.", "agent"),
-        "", style.paint("/" * 64, "agent"), "",
+        "", "  Step through Python, inspect live values and ask your coding agent.",
+        "",
+        style.paint("  ask QUESTION   ", "agent", bold=True) + "Ask about the current stop.",
+        style.paint("                 ask Why is this list empty?", "agent"),
+        style.paint("  todo CHANGE    ", "todo", bold=True) + "Save a change to apply later in chat.",
+        style.paint("                 todo handle empty lists here", "todo"),
+        "",
+        style.paint("  Type h for the command cheat sheet.", "pending"),
+        style.paint(f"  {label} | {model} | debugger skip checks {skip}", "history"), "",
+        divider, "",
     ])
-
-    # Keep the essentials in short groups, with space between different actions.
-    command_groups = (
-        (
-            ("n / s / r / c", "Next / step in / return / continue"),
-            ("l . / ll", "Current location / whole function"),
-            ("w / u / d", "Stack / older frame / newer frame"),
-        ),
-        (
-            ("ask QUESTION", "Ask about this stop"),
-            ("todo CHANGE", "Save a change with an agent summary"),
-            ("todos", "List changes for this run"),
-            ("show-context", "Outline what the agent sees"),
-            ("show-briefing", "Show the saved project briefing"),
-            ("Ctrl-C", "Cancel a question"),
-        ),
-        (
-            ("h COMMAND", "Command help"),
-            ("q", "Quit"),
-        ),
-    )
-    for commands in command_groups:
-        for keys, explanation in commands:
-            lines.append("  " + style.paint(f"{keys:<16}", "shortcuts") + explanation)
-        lines.append("")
-    lines.extend([
-        style.paint("  Enter repeats  |  Tab completes  |  arrows recall", "history"),
-        style.paint("  Teal summaries show what changed since the previous stop.", "locals"), "",
-        style.paint(
-            "Debugger skip checks: on; --no-check-debugger-skip restores default (off)."
-            if check_debugger_skip else
-            "Debugger skip checks: off (default); --check-debugger-skip enables them.", "history",
-        ),
-        style.paint(f"Questions: {model} | low reasoning effort | existing {label} login", "history"), "",
-    ])
-    _reveal_intro("\n".join(lines) + "\n", animate=style.enabled and sys.stdin.isatty())
-
-
-def _reveal_intro(text, *, animate):
-    # Keep color sequences intact and pace visible characters across the whole intro.
-    if not animate:
-        sys.stdout.write(text)
-        sys.stdout.flush()
-        return
-    tokens = re.findall(r"\x1b\[[0-9;]*m|[\s\S]", text)
-    total = sum(len(token) == 1 for token in tokens)
-    chunk_size = max(1, (total + 99) // 100)
-    started = time.monotonic()
-    pending = []
-    shown = 0
-    count = 0
-    for index, token in enumerate(tokens):
-        pending.append(token)
-        count += len(token) == 1
-        if count >= chunk_size or index == len(tokens) - 1:
-            shown += count
-            # Absolute deadlines prevent terminal writes from extending the animation.
-            time.sleep(max(0, started + 2 * shown / max(1, total) - time.monotonic()))
-            sys.stdout.write("".join(pending))
+    with temporary_screen(sys.stdin, sys.stdout, inline=True) as keyboard:
+        if keyboard is None:
+            print("\n".join(lines), flush=True)
+            return
+        sys.stdout.write("\r\n".join(lines))
+        width = shutil.get_terminal_size().columns
+        prompt = "  Press any key to begin" if width >= 28 else "Press a key"
+        sys.stdout.write(style.paint(prompt[:max(0, width - 4)], "history"))
+        dots = 1
+        while True:
+            sys.stdout.write(style.paint(("." * dots).ljust(3), "history"))
             sys.stdout.flush()
-            pending.clear()
-            count = 0
+            if _intro_key(keyboard, 0.4):
+                return
+            sys.stdout.write("\b\b\b")
+            dots = dots % 3 + 1
+
+
+def _intro_key(keyboard, timeout):
+    if not select.select([keyboard], [], [], timeout)[0]:
+        return False
+    keys = keyboard.read_keys()
+    while not keys and not keyboard.closed:
+        if select.select([keyboard], [], [], 0.08)[0]:
+            keys = keyboard.read_keys()
+        else:
+            keys = keyboard.flush_keys()
+            break
+    if keyboard.closed or any(key.data in ("\x03", "\x04") for key in keys):
+        raise SystemExit(130)
+    return bool(keys)
 
 
 def _print_exception():

@@ -114,8 +114,7 @@ Debugger skip checks are **off by default** for faster imports. Use
 `--check-debugger-skip` to honor helpers and decorator wrappers marked with
 `__debuggerskip__`, or `--no-check-debugger-skip` to explicitly select the default.
 With checks off, `s` may enter those wrappers; normal stepping, breakpoints, and
-hidden-frame settings still work. The intro shows the selected mode and launch
-toggle. Programmatic callers can use `WalkthroughPdb(check_debugger_skip=True)`.
+hidden-frame settings still work. The intro shows the selected mode. Programmatic callers can use `WalkthroughPdb(check_debugger_skip=True)`.
 At a pause, `skip_predicates debuggerskip true` or `false` changes this setting.
 
 Newly prepared launchers accept debugger options too:
@@ -201,7 +200,8 @@ description from the same read-only agent used by `ask`. Ctrl-C during the
 summary leaves the request saved and the program paused. The checklist stores
 the request and source line alongside the summary. Keep secrets out of notes.
 
-Type `todos` to review this run. Use `show-todos` if a variable shares that name. On exit the debugger prints the checklist path.
+Type `todo list` to review this run. The aliases `todos` and `show-todos` still work. When you remove a change, the next item takes its number. After clearing the list,
+numbering starts at 1. On exit the debugger prints the checklist path.
 In the original chat, say **“Apply the walkthrough todos”**, **“Apply items 1
 and 3”**, or **“Let's discuss item 2.”** The chat agent can edit the project,
 test the changes and check off completed items. The debugger never applies edits.
@@ -214,6 +214,12 @@ are kept. Their checklists expire with them, including pending changes.
 
 ## At a stop
 
+Type `h` to open the command cheat sheet. The debugger stays paused while you browse.
+Use Up and Down to scroll, Page Up and Page Down to move by screen, and Home and End
+to jump to either end. Press `q` or Escape to return to the debugger. At the debugger
+prompt, `q` quits the walkthrough. Redirected streams, non-POSIX platforms and
+`TERM=dumb` get a plain inline listing.
+
 | Command | Action |
 | --- | --- |
 | `n`, `s`, `c`, `r` | Next statement, step into, continue, run to return |
@@ -222,14 +228,16 @@ are kept. Their checklists expire with them, including pending changes.
 | `l .`, `ll` | Show the current location, or the whole current function, without stepping |
 | `b filename:line`, `w`, `u`, `d` | Breakpoint, stack, older/newer frame |
 | `b LINE`, `unt LINE` | Break in the current file; run until that line or later, or the function returns |
+| `h` | Open the command cheat sheet |
+| `help` | Show the full ipdb command index |
 | `h COMMAND` | Explain a command, for example `h b` |
 | `!items.append(4)` | Explicitly change a live object |
 | `show-context [SECTION]` | Outline the snapshot shared with questions, or read one section (`location`, `source`, `stack`, `locals`, `script`, `briefing`); `show-context all` prints the full JSON |
 | `show-briefing` | Show only the saved project briefing shared with questions |
 | `ask Why is subtotal 5?` | Ask about current source and state |
 | `todo replace this loop with a vectorized calculation` | Save a change and request an agent summary |
-| `todos` | List this run's requests and summaries locally |
-| `todo remove 2` | Delete item 2 locally, preserving other item numbers |
+| `todo list` | List this run's requests and summaries locally |
+| `todo remove 2` | Delete item 2 and renumber later items to close the gap |
 | `todo clear` | Clear this run after confirming with `todo clear yes` at the next prompt |
 | `chat-clear` | Discard question history; keep the target paused |
 | `q` | Quit without automatically rerunning the script |
@@ -244,9 +252,10 @@ exceptions enter post-mortem inspection; their unwound computation cannot resume
 Type Python expressions directly to inspect values. If a variable name conflicts
 with a debugger command, use `p expression`; `pp expression` pretty-prints values.
 
-The whole intro reveals in small, evenly paced character groups over about two
-seconds in an interactive terminal. Redirected input/output, `NO_COLOR`, and
-`TERM=dumb` skip the animation.
+The welcome screen appears immediately. The dots after “Press any key to begin”
+cycle from one to three every 400 milliseconds. Press any key to start the
+walkthrough. The prompt disappears and the welcome screen stays in scrollback. Ctrl-C cancels launch. Redirected
+streams, non-POSIX systems and TERM=dumb print the intro without waiting.
 
 After the intro, a small live panel shows violet `Loading...` text, the top-level
 script's filename in green, and three nearby source lines in dim gray. A gray `>`
