@@ -1,4 +1,5 @@
 # Runtime walkthroughs can contain project-specific source and briefings.
+/.scratch/
 /scratch/
 __pycache__/
 *.py[cod]

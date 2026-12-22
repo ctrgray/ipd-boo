@@ -28,7 +28,7 @@ target, briefing, and launcher, plus a single command to launch `run.sh`.
 You can inspect or edit the files first. For example, from the project root:
 
 ```bash
-./.claude/skills/ipd-boo/scratch/brand-lift-abc/run.sh
+./.claude/skills/ipd-boo/.scratch/brand-lift-abc/run.sh
 ```
 
 Use the provided absolute path to `run.sh` from another working directory. The
@@ -41,7 +41,7 @@ project directory and target files must still exist.
 
 ### Bundled tutorial
 
-Ask the agent for a tutorial (`/ipd-boo give me a tutorial`). It treats `terminal/demo.py` like any existing file: it writes a project briefing, prepares a launcher in `scratch/`, and gives you a `run.sh` to paste into a terminal with IPython 8 or newer. The debugger pauses before the synthetic demo adds two values and doubles their subtotal.
+Ask the agent for a tutorial (`/ipd-boo give me a tutorial`). It treats `terminal/demo.py` like any existing file: it writes a project briefing, prepares a launcher in `.scratch/`, and gives you a `run.sh` to paste into a terminal with IPython 8 or newer. The debugger pauses before the synthetic demo adds two values and doubles their subtotal.
 
 1. Type `records` to inspect the inputs.
 2. Type `s` to step into `summarize`, or `n` to run the call and then type `result`. The subtotal is 5 and the scaled total is 10.
@@ -53,10 +53,10 @@ To skip the agent, `python terminal/debugger.py --demo --start-at DEBUG_START` r
 
 ### Retained walkthroughs
 
-Everything ipd-boo generates lives under `ipd-boo/scratch/`, alongside
+Everything ipd-boo generates lives under `ipd-boo/.scratch/`, alongside
 `scripts/` and `terminal/`. The skill's own `.gitignore` excludes runtime files,
-including project-specific code and briefings. Omit `scratch/` when copying the
-skill to share it with someone else.
+including project-specific code and briefings. Include the skill's `.gitignore` when copying it into another repository.
+Exclude `.scratch/` itself from the copy, since Git ignore rules only affect Git.
 
 Retention keeps **three complete walkthrough directories**, each containing its
 launcher, briefing, optional driver and any per-run checklists. Counting individual files
@@ -120,7 +120,7 @@ At a pause, `skip_predicates debuggerskip true` or `false` changes this setting.
 Newly prepared launchers accept debugger options too:
 
 ```bash
-./.claude/skills/ipd-boo/scratch/brand-lift-abc/run.sh --check-debugger-skip
+./.claude/skills/ipd-boo/.scratch/brand-lift-abc/run.sh --check-debugger-skip
 ```
 
 Re-prepare an older launcher to enable argument forwarding, or add the flag before
@@ -146,7 +146,7 @@ statement. `--break-at` and `--start-at` cannot be combined.
 To prepare a scratch launcher for an original file:
 
 ```bash
-python .claude/skills/ipd-boo/scripts/walkthroughs.py prepare /absolute/project/job.py --project-dir /absolute/project --existing --output-dir /absolute/path/to/ipd-boo/scratch/job-UNIQUE --break-at 120 --script-arg=--dry-run
+python .claude/skills/ipd-boo/scripts/walkthroughs.py prepare /absolute/project/job.py --project-dir /absolute/project --existing --output-dir /absolute/path/to/ipd-boo/.scratch/job-UNIQUE --break-at 120 --script-arg=--dry-run
 ```
 
 Omit `--break-at 120` for entry. Repeat `--script-arg=VALUE` for each target
@@ -207,7 +207,7 @@ and 3”**, or **“Let's discuss item 2.”** The chat agent can edit the proje
 test the changes and check off completed items. The debugger never applies edits.
 
 Each invocation of `run.sh` gets its own timestamped Markdown file under
-`scratch/<walkthrough>/todos/` on the first request. A bare debugger launch
+`.scratch/<walkthrough>/todos/` on the first request. A bare debugger launch
 without a managed folder allocates a walkthrough on the first todo, which
 triggers normal retention. Only the three most recent walkthrough folders
 are kept. Their checklists expire with them, including pending changes.

@@ -10,7 +10,7 @@ import tempfile
 from uuid import uuid4
 
 
-SCRATCH = Path(__file__).resolve().parents[1] / "scratch"
+SCRATCH = Path(__file__).resolve().parents[1] / ".scratch"
 
 
 def managed_folder(folder):
@@ -18,7 +18,7 @@ def managed_folder(folder):
     marker = folder / ".walkthrough"
     if (SCRATCH.is_symlink() or folder.is_symlink() or folder.resolve().parent != SCRATCH.resolve()
             or marker.is_symlink() or not marker.is_file()):
-        raise ValueError("Expected a managed ipd-boo walkthrough in scratch.")
+        raise ValueError("Expected a managed ipd-boo walkthrough in .scratch.")
     return folder.resolve()
 
 

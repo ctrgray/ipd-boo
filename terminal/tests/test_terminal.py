@@ -784,7 +784,7 @@ class TerminalTests(unittest.TestCase):
         terminal.finish()
 
     def test_todo_runs_and_colors(self):
-        scratch = ROOT.parent / "scratch"
+        scratch = ROOT.parent / ".scratch"
         scratch.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as directory:
             folder = Path(directory)

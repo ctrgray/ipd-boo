@@ -20,7 +20,7 @@ class WalkthroughTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.skill = self.root / "skill ' $name"
-        self.scratch = self.skill / "scratch"
+        self.scratch = self.skill / ".scratch"
         self.helper = self.skill / "scripts" / "walkthroughs.py"
         self.helper.parent.mkdir(parents=True)
         shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / "walkthroughs.py", self.helper)
@@ -169,7 +169,7 @@ class WalkthroughTests(unittest.TestCase):
         debugger.write_text("# Synthetic stand-in; the recording interpreter must not execute this.\n")
         relocated = self.root / "moved skill ' $destination"
         self.skill.rename(relocated)
-        folder = relocated / "scratch" / example.name
+        folder = relocated / ".scratch" / example.name
         launcher = folder / "run.sh"
         subprocess.run(["bash", "-n", str(launcher)], check=True)
         result = subprocess.run(

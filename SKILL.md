@@ -27,7 +27,7 @@ can evict the notes the user wants.
 
 1. Use the launcher's directory from the conversation or the explicit run path
    the user provides. Each launch that records a change creates a Markdown checklist
-   in `scratch/<walkthrough>/todos/`. Default to the newest run by timestamp in
+   in `.scratch/<walkthrough>/todos/`. Default to the newest run by timestamp in
    its filename. A cleared or fully checked list means there is nothing pending for
    that run. Never silently fall back to an older one. For direct launches, match the
    recorded project and entry script. If multiple walkthroughs fit, ask which one.
@@ -109,7 +109,7 @@ shown in `show-context`. Exclude credentials and copied runtime data. State any
 uncertainty rather than inventing rationale. This briefing describes project
 intent, not current live state; regenerate it when preparing a fresh walkthrough.
 
-Keep all generated working files in this skill's local, ignored `scratch/` folder.
+Keep all generated working files in this skill's local, ignored `.scratch/` folder.
 Allocate a unique walkthrough directory with [scripts/walkthroughs.py](scripts/walkthroughs.py):
 
 ```bash
@@ -120,7 +120,7 @@ Use the printed directory for the briefing, generated driver, and launcher. The
 helper creates the scratch root if needed and marks folders it manages. Do not
 use project-level scratch or system temporary directories for these artifacts.
 Only ignored runtime files may contain project-specific references; keep shipped
-source, docs, and tests generic. Exclude `scratch/` when sharing the skill folder.
+source, docs, and tests generic. Exclude `.scratch/` when sharing the skill folder.
 
 The helper keeps the three most recent **walkthrough directories**, not three
 individual files. Creating or preparing a walkthrough permanently deletes older
@@ -158,7 +158,7 @@ editing lines above it does not invalidate the starting point.
   `run.sh` beside the completed driver and briefing, then prune older walkthroughs:
 
   ```bash
-  python /absolute/path/to/ipd-boo/scripts/walkthroughs.py prepare /absolute/path/to/ipd-boo/scratch/example-UNIQUE/example.py --project-dir /absolute/project
+  python /absolute/path/to/ipd-boo/scripts/walkthroughs.py prepare /absolute/path/to/ipd-boo/.scratch/example-UNIQUE/example.py --project-dir /absolute/project
   ```
 
   The helper writes a Bash launcher that resolves its driver and briefing relative
@@ -173,7 +173,7 @@ editing lines above it does not invalidate the starting point.
   executable line. Pass target arguments using repeated `--script-arg=VALUE`:
 
   ```bash
-  python /absolute/path/to/ipd-boo/scripts/walkthroughs.py prepare /absolute/project/job.py --project-dir /absolute/project --existing --output-dir /absolute/path/to/ipd-boo/scratch/job-UNIQUE --break-at 120 --script-arg=--dry-run
+  python /absolute/path/to/ipd-boo/scripts/walkthroughs.py prepare /absolute/project/job.py --project-dir /absolute/project --existing --output-dir /absolute/path/to/ipd-boo/.scratch/job-UNIQUE --break-at 120 --script-arg=--dry-run
   ```
 
   Create the briefing in that output directory before preparing the launcher.
@@ -196,7 +196,7 @@ editing lines above it does not invalidate the starting point.
   code block without surrounding quotes when the path is shell-safe. Quote only
   paths that require it, such as those containing spaces or shell metacharacters.
   Prefer its absolute path for a separate terminal whose working directory is unknown;
-  use a shorter `./.claude/skills/ipd-boo/scratch/.../run.sh` when the terminal is already at the project
+  use a shorter `./.claude/skills/ipd-boo/.scratch/.../run.sh` when the terminal is already at the project
   root. The launch script handles the working directory and debugger arguments.
 - Put every command you ask the user to run on its own copyable line. In chat,
   use a code block containing only the command, without a shell or debugger prompt.

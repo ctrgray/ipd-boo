@@ -97,4 +97,4 @@ Checked in December 2026 by reading each project's README, `pyproject.toml` and,
 
 - Questions include your code and current values and are sent through your existing Codex or Claude account, on `ask` and `todo CHANGE`.
 - Provider terms for using a signed-in subscription from other tools vary and change. This uses each provider's own CLI or official SDK on your machine; read the terms before sharing it widely.
-- Everything the tool generates lives in the git-ignored `scratch/` folder, where the three most recent walkthroughs are kept. Shipped files stay free of project-specific content.
+- Everything the tool generates lives in the git-ignored `.scratch/` folder, where the three most recent walkthroughs are kept. Shipped files stay free of project-specific content.

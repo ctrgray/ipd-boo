@@ -8,7 +8,7 @@ import shutil
 import tempfile
 
 
-SCRATCH_ROOT = Path(__file__).resolve().parents[1] / "scratch"
+SCRATCH_ROOT = Path(__file__).resolve().parents[1] / ".scratch"
 
 
 def main(argv=None):
