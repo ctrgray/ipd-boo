@@ -1,0 +1,4 @@
+-r requirements.txt
+# Exercise optional array and table support. Both agent backends use test doubles.
+numpy
+pandas

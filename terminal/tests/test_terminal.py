@@ -35,6 +35,15 @@ class TerminalTests(unittest.TestCase):
         terminal.startup += terminal.until_prompt()
         return terminal
 
+    def test_local_prints_stay_available_while_agent_snapshot_is_screened(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
+            target = Path(directory) / "example.py"
+            target.write_text("password = 'local-only-fixture'\n# DEBUG_START\npass\n")
+            terminal = self.launch("--start-at", "DEBUG_START", str(target))
+            for command in ("p password", "pp password"):
+                self.assertTrue("local-only-fixture" in terminal.command(command))
+            self.assertTrue("local-only-fixture" not in terminal.command("show-context all"))
+
     def test_debugger_skip_default_and_launch_toggle_change_stepping(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
             target = Path(directory) / "wrapper.py"
@@ -462,8 +471,12 @@ class TerminalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT / 'tests') as directory:
             target = Path(directory) / 'example.py'
             target.write_text(
-                'import numpy as np\n'
-                'left, right = np.arange(40), np.arange(40, 80)\n'
+                'try:\n'
+                '    import numpy as np\n'
+                'except ImportError:\n'
+                '    left, right = list(range(40)), list(range(40, 80))\n'
+                'else:\n'
+                '    left, right = np.arange(40), np.arange(40, 80)\n'
                 '# DEBUG_START\n'
                 'result = len(left) + len(right)\n'
             )
@@ -884,7 +897,7 @@ class TerminalTests(unittest.TestCase):
         terminal = self.launch("--demo", *fake_backend_options())
         terminal.send("ask slow")
         terminal.until("Asking Codex")
-        time.sleep(0.2)
+        terminal.until("Waiting for cancellation")
         os.write(terminal.master, b"\x03")
         output = terminal.until_prompt()
         self.assertIn("cancelled", output)

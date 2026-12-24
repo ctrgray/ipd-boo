@@ -4,9 +4,10 @@ import io
 import itertools
 import json
 import linecache
-import re
 import sys
 import tokenize
+
+from walkthrough_privacy import MASK, hidden, screen, scrub
 
 
 def snapshot(frame, phase="paused", max_chars=16000, *, entry_script=None, project_context=None):
@@ -18,10 +19,16 @@ def snapshot(frame, phase="paused", max_chars=16000, *, entry_script=None, proje
         cursor = cursor.f_back
     location = _location(frame)
     start = max(1, frame.f_lineno - 8)
-    source = [
-        {"line": number, "text": linecache.getline(frame.f_code.co_filename, number).rstrip()[:300]}
-        for number in range(start, frame.f_lineno + 9)
-    ]
+    # Screen complete lines together so a stop inside a PEM block hides its body.
+    lines = linecache.getlines(frame.f_code.co_filename)
+    if sum(map(len, lines)) > 1_000_000:
+        source = [{"line": frame.f_lineno, "text": "<oversized source withheld>"}]
+    else:
+        cleaned = scrub("".join(lines)).split("\n")
+        source = [
+            {"line": n, "text": cleaned[n - 1][:300] if n <= len(cleaned) else ""}
+            for n in range(start, frame.f_lineno + 9)
+        ]
     local_items = list(itertools.islice(frame.f_locals.items(), 24))
     payload = {
         "phase": phase,
@@ -39,6 +46,7 @@ def snapshot(frame, phase="paused", max_chars=16000, *, entry_script=None, proje
         # Reserve room for the live frame while keeping the caller's setup visible.
         payload["entry_script"] = _bounded_script(entry_script, max_chars // 2)
 
+    payload = screen(payload)
     # Remove complete entries rather than returning a truncated JSON document.
     while True:
         result = json.dumps(payload, ensure_ascii=True, indent=2)
@@ -79,7 +87,7 @@ def script_context(filename, source, max_chars=8000):
 def project_briefing(filename, text):
     """Capture a Markdown briefing once, with explicit size and freshness metadata."""
     return _bounded_text({
-        "file": str(filename)[-400:],
+        "file": scrub(str(filename))[-400:],
         "text": text,
         "truncated": False,
         "total_characters": len(text),
@@ -94,7 +102,7 @@ def _bounded_script(script, max_chars):
 
 def _bounded_text(attachment, text_key, max_chars, *, wrapper=None):
     """Fit a complete JSON attachment, accounting for escaping and nesting."""
-    result = dict(attachment)
+    result = screen(attachment)
 
     def serialized_size():
         value = {wrapper: result} if wrapper else result
@@ -126,6 +134,14 @@ def summarize(value, depth=0, seen=None):
     if kind is int:
         return repr(value) if value.bit_length() < 256 else "<large integer>"
     if kind is str or kind is bytes:
+        if len(value) > 4096:
+            return "<oversized text withheld>"
+        if kind is bytes:
+            decoded = value.decode("latin1")
+            if scrub(decoded) != decoded:
+                return MASK
+        else:
+            value = scrub(value)
         return repr(value[:180]) + (" ..." if len(value) > 180 else "")
     numpy = sys.modules.get("numpy")
     if numpy is not None and any(kind is candidate for candidate in (
@@ -154,6 +170,8 @@ def summarize(value, depth=0, seen=None):
 
     # Use already-loaded libraries only; reject subclasses with custom behavior.
     if numpy is not None and kind is numpy.ndarray:
+        if value.dtype.itemsize > 4096:
+            return f"ndarray(shape={value.shape}, values omitted)"
         sample = value.flat[:6]
         values = [summarize(item, depth + 1, seen) for item in sample]
         return f"ndarray(shape={value.shape}, dtype={value.dtype}, sample=[{', '.join(values)}])"
@@ -161,10 +179,13 @@ def summarize(value, depth=0, seen=None):
     if pandas is not None and (kind is pandas.DataFrame or kind is pandas.Series):
         shape = value.shape
         if kind is pandas.DataFrame:
-            columns = [summarize(item, depth + 1, seen) for item in value.columns[:6]]
+            columns = [MASK if hidden(item) else summarize(item, depth + 1, seen) for item in value.columns[:6]]
             # Extension arrays may execute custom accessors: describe their dtype only.
             previews = []
             for position in range(min(6, shape[1])):
+                if hidden(value.columns[position]):
+                    previews.append(MASK)
+                    continue
                 column = value.iloc[:, position]
                 dtype = column.dtype
                 if numpy is not None and isinstance(dtype, numpy.dtype) and dtype.kind in "biufc":
@@ -177,7 +198,7 @@ def summarize(value, depth=0, seen=None):
 
 
 def _named_summary(name, value, depth=0, seen=None):
-    if type(name) is str and re.search(r"password|secret|token|credential|api.?key|authorization", name, re.I):
+    if hidden(name):
         return "<redacted by variable name>"
     try:
         return summarize(value, depth, seen)[:900]
@@ -186,7 +207,7 @@ def _named_summary(name, value, depth=0, seen=None):
 
 
 def _location(frame):
-    return {"file": frame.f_code.co_filename[-400:], "function": frame.f_code.co_name[:120], "line": frame.f_lineno}
+    return {"file": scrub(frame.f_code.co_filename)[-400:], "function": scrub(frame.f_code.co_name)[:120], "line": frame.f_lineno}
 
 
 def _type_name(kind):
